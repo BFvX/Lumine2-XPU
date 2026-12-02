@@ -295,3 +295,17 @@ Lumine2/
 ---
 
 > Looking for our previous work? See **Lumine 1** ([Project Page](https://www.lumine-ai.org/) · [Technical Report](https://arxiv.org/abs/2511.08892)).
+
+## FAQ
+
+### The model performs well in the open world but struggles to click buttons in GUI screens, especially when the mouse moves very quickly. What should I check?
+
+First, make sure your runtime settings are correct:
+
+1. **Resolution: 1080p (1920×1080).**
+2. **Windows display scaling: 100%.**
+3. **Use the default mouse sensitivity in both Windows and the game.** If you have changed either setting, restore it to its default.
+4. **Disable Windows “Enhance pointer precision.”** On Windows 11, open **Settings → Bluetooth & devices → Mouse** and set **Enhance pointer precision** to **Off**.
+
+> [!IMPORTANT]
+> **The last step is especially easy to overlook—make sure this setting is Off!** Restoring the default mouse sensitivity in Windows and the game does not replace disabling this option separately. It adjusts pointer displacement based on mouse movement speed, which can cause the model to overshoot GUI targets and struggle to click buttons accurately.
