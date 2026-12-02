@@ -4,6 +4,7 @@ import argparse
 from datetime import datetime
 import os
 from pathlib import Path
+import sys
 
 from lumine2_client.config import CONFIG_PATH, apply_config
 from lumine2_client.env.stop_hotkey import StopController
@@ -139,12 +140,14 @@ def run_evaluation(run_loop, argv=None):
     apply_config(args, games)
     print(f"Instruction: {args.instruction}", flush=True)
     print(f"Keys released at batch handoff: {', '.join(sorted(args.handoff_release_keys)) or '(none)'}", flush=True)
-    from lumine2_client.env.game_env import GeneralGameEnv
+    from lumine2_client.env.game_env import CAPTURE_BEFORE_COUNTDOWN, GeneralGameEnv
     from lumine2_client.model.client import make_model_client
     from lumine2_client.model.inference import set_target_frame_size
     resolved_size = set_target_frame_size(args.frame_size)
     size_label = f"{resolved_size[0]}x{resolved_size[1]}" if resolved_size else "auto (capped at 1920x1080)"
-    print(f"Capture: {'full monitor' if args.no_crop_window else 'game window crop'} -> model input {size_label}", flush=True)
+    # Window cropping is implemented for Windows only; Linux captures the monitor.
+    crop_to_window = not args.no_crop_window and sys.platform == "win32"
+    print(f"Capture: {'game window crop' if crop_to_window else 'full monitor'} -> model input {size_label}", flush=True)
     save_path = args.execution_data_path or Path(
         f"execution_data/general_game_async_{datetime.now():%Y%m%d_%H%M%S_%f}.jsonl"
     )
@@ -160,19 +163,28 @@ def run_evaluation(run_loop, argv=None):
             model = InterruptibleModel(client, stop)
             # Reset before the countdown so server setup cannot consume switch time.
             model.reset()
-            if args.process_name:
-                print(f"Model ready; focusing game process {args.process_name} in {args.start_delay:g}s.", flush=True)
-            else:
-                print(f"Model ready; switch to the open game within {args.start_delay:g}s.", flush=True)
-            stop.wait(args.start_delay)
-            game = GeneralGameEnv(obs_fps=OBS_FPS, action_fps=ACTION_FPS,
-                                  monitor_index=args.monitor_index, stop_event=stop.event,
-                                  process_name=args.process_name,
-                                  crop_to_window=not args.no_crop_window)
+
+            def open_game():
+                return GeneralGameEnv(obs_fps=OBS_FPS, action_fps=ACTION_FPS,
+                                      monitor_index=args.monitor_index, stop_event=stop.event,
+                                      process_name=args.process_name,
+                                      crop_to_window=crop_to_window)
+
+            # Linux asks for screen-sharing consent, which must not eat into the
+            # countdown or cover the game; Windows starts capture afterwards.
+            game = open_game() if CAPTURE_BEFORE_COUNTDOWN else None
             try:
+                if args.process_name:
+                    print(f"Model ready; focusing game process {args.process_name} in {args.start_delay:g}s.", flush=True)
+                else:
+                    print(f"Model ready; switch to the open game within {args.start_delay:g}s.", flush=True)
+                stop.wait(args.start_delay)
+                if game is None:
+                    game = open_game()
                 with save_path.open("a", encoding="utf-8") as fout:
                     run_loop(game, model, args, fout, system_prompt=system_prompt)
             finally:
-                game.close()
+                if game is not None:
+                    game.close()
     except KeyboardInterrupt:
         print("Stopped. Model-controlled keys and mouse buttons released.", flush=True)
