@@ -232,8 +232,9 @@ def main():
     except ImportError:
         from sash.kernels.causal_conv1d_triton import causal_conv1d_fn  # noqa: F401
         has_causal_conv1d = False
-    packages = ('torch', 'torchvision', 'triton', 'transformers', 'flash-linear-attention',
-                'causal-conv1d', 'flash_attn_3')
+    packages = ('torch', 'torchvision', 'triton', 'triton-windows', 'transformers',
+                'flash-linear-attention', 'causal-conv1d', 'nvidia-cutlass-dsl',
+                'apache-tvm-ffi', 'cuda-bindings', 'flash_attn_3')
     versions = {}
     for p in packages:
         if p == 'flash_attn_3' and ATTENTION_BACKEND != 'fa3':
