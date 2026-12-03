@@ -150,6 +150,77 @@ class PortableAttentionTests(unittest.TestCase):
         torch.cuda.synchronize()
         self.assertLess((out_g - ref).abs().max().item(), 0.03)
 
+    def test_paged_fp8_prefill_matches_reference_and_zero_extra_jit(self):
+        if torch.cuda.get_device_capability() < (8, 9):
+            self.skipTest("FP8 Tensor Cores require SM89+")
+        from sash.kernels import paged_kv as pkv
+
+        torch.manual_seed(3)
+        H, KH, D = 16, 4, 256
+        sm_scale = D ** -0.5
+        max_len = 1024
+        kpool = pkv.alloc_paged_pool(max_len, KH, D, torch.float8_e4m3fn, "cuda")
+        vpool = pkv.alloc_paged_pool(max_len, KH, D, torch.float8_e4m3fn, "cuda")
+        k_bf16 = torch.randn(1, max_len, KH, D, device="cuda", dtype=torch.bfloat16) * 0.5
+        v_bf16 = torch.randn(1, max_len, KH, D, device="cuda", dtype=torch.bfloat16) * 0.5
+        k_fp8 = k_bf16.to(torch.float8_e4m3fn)
+        v_fp8 = v_bf16.to(torch.float8_e4m3fn)
+        fi = pkv._tok_flat(0, max_len, KH, pkv.PAGE_SIZE, "cuda")
+        pkv.paged_append(kpool, None, k_fp8[0], fi=fi)
+        pkv.paged_append(vpool, None, v_fp8[0], fi=fi)
+
+        # Warm one call so subsequent shapes/splits must hit the compiled kernel cache.
+        q_warm = torch.randn(1, 16, H, D, device="cuda", dtype=torch.bfloat16) * 0.5
+        pkv.fused_prefill_attn_fp8_paged(q_warm, kpool, vpool, 256, sm_scale, nsplit=2)
+
+        def _cache_count(jit_fn):
+            dc = getattr(jit_fn, "device_caches", None)
+            if dc is not None:
+                return sum(len(entry[0]) if isinstance(entry, tuple) else len(entry) for entry in dc.values())
+            c = getattr(jit_fn, "cache", {})
+            return sum(len(v) for v in c.values())
+
+        cache_before = _cache_count(pkv._prefill_attn_split_kernel_fp8_paged)
+
+        cases = [
+            (1, 50, 1),
+            (1, 50, 4),      # num_blocks < nsplit exercises empty-split early exit
+            (13, 128, 1),
+            (13, 129, 2),
+            (64, 513, 4),
+            (137, 1024, 8),
+        ]
+        for Lq, Lk, nsplit in cases:
+            q = torch.randn(1, Lq, H, D, device="cuda", dtype=torch.bfloat16) * 0.5
+            q_ref = q.to(torch.float8_e4m3fn).to(torch.bfloat16)
+            ref = _ref_attention(
+                q_ref,
+                k_fp8[:, :Lk].to(torch.bfloat16),
+                v_fp8[:, :Lk].to(torch.bfloat16),
+                causal=True,
+            )
+            out = pkv.fused_prefill_attn_fp8_paged(q, kpool, vpool, Lk, sm_scale, nsplit=nsplit)
+            self.assertFalse(torch.isnan(out).any(), f"NaN in output for {(Lq, Lk, nsplit)}")
+            diff = (out - ref).abs().max().item()
+            self.assertLess(diff, 0.04, f"max_diff={diff} for {(Lq, Lk, nsplit)}")
+
+        cache_after = _cache_count(pkv._prefill_attn_split_kernel_fp8_paged)
+        self.assertEqual(cache_after, cache_before, "Unexpected post-warmup Triton JIT specialization")
+
+    def test_paged_fp8_backend_dispatch_flags(self):
+        from sash.kernels.arch_profile import resolve_arch_profile
+        from sash.kernels.kv_backend import PagedFP8Backend
+
+        sm89 = resolve_arch_profile((8, 9), 128)
+        b89 = PagedFP8Backend(sm89, 16, 4, 256, torch.bfloat16)
+        self.assertFalse(b89.uses_sm120_prefill)
+        self.assertTrue(b89.uses_triton_fp8_prefill)
+
+        sm80 = resolve_arch_profile((8, 0), 108)
+        b80 = PagedFP8Backend(sm80, 16, 4, 256, torch.bfloat16)
+        self.assertFalse(b80.uses_sm120_prefill)
+        self.assertFalse(b80.uses_triton_fp8_prefill)
+
 
 if __name__ == "__main__":
     unittest.main()
