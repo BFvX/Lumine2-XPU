@@ -100,6 +100,14 @@ bash start.sh --idle-reset-secs 3600
 
 Wait until you see **`Uvicorn running on ...:8000`** and keep this terminal open.
 
+To reproduce the full gameplay performance reported in the technical report, set the following environment variable before starting Server. Compared with the default FP8 KV cache, BF16 KV cache can slightly improve gameplay performance, but uses more VRAM and increases inference time, typically requiring a professional-grade GPU:
+
+```ini
+KV_CACHE_DTYPE=bf16
+```
+
+For example: `KV_CACHE_DTYPE=bf16 bash start.sh --idle-reset-secs 3600`.
+
 <details>
 <summary>Notes: startup parameters, modes, and speed tuning</summary>
 

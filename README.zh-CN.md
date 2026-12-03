@@ -100,6 +100,14 @@ bash start.sh --idle-reset-secs 3600
 
 等待终端出现 **`Uvicorn running on ...:8000`** 后保持此终端运行。
 
+如需复现技术报告中的完整表现，可在启动 Server 前设置以下环境变量；相比默认的 FP8 KV 缓存，BF16 KV 缓存可略微提升游戏表现，但会占用更多显存并增加推理耗时，通常需要在专业级显卡上使用：
+
+```ini
+KV_CACHE_DTYPE=bf16
+```
+
+例如：`KV_CACHE_DTYPE=bf16 bash start.sh --idle-reset-secs 3600`。
+
 <details>
 <summary>备注：启动参数、运行模式与速度调优</summary>
 
