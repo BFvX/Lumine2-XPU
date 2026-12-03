@@ -510,9 +510,9 @@ KV cache precision, attention backends and architecture-specific kernel switches
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">ATTENTION_<wbr>BACKEND</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">str</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">fa2</code> | <code style="white-space: normal; overflow-wrap: anywhere;">fa3</code> | <code style="white-space: normal; overflow-wrap: anywhere;">portable</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Prefill attention: fa3 (Hopper), fa2, or portable (PyTorch SDPA /<wbr> Triton). Default: fa3 on SM90, fa2 elsewhere (portable if flash-attn is absent).</td>
     </tr>
   </tbody>
 </table>

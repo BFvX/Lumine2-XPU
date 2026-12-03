@@ -14,9 +14,12 @@ from sash.kernels.phase_temperature import temperature_from_env, top_p_from_env,
 from sash.kernels.speculative_rng import begin_request as begin_sampling_request
 from sash.kernels.mtp_temperature import temperatures_from_env as mtp_temperatures_from_env, scale_proposal
 from pathlib import Path
-from safetensors.torch import load_file
+from safetensors import safe_open
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
-from causal_conv1d import causal_conv1d_fn
+try:
+    from causal_conv1d import causal_conv1d_fn
+except ImportError:  # no causal-conv1d build for this platform: use fused Triton fallback
+    from sash.kernels.causal_conv1d_triton import causal_conv1d_fn
 from sash.kernels.arch_profile import get_arch_profile
 from sash.kernels.attention_backend import (
     ATTENTION_BACKEND,  # reported by the server's /health
@@ -75,7 +78,8 @@ DTYPE  = torch.bfloat16
 # ── geometry (derived from model config) ──────────────────────────────────────
 def _load_geometry(model_path):
     import json
-    cfg  = json.load(open(Path(model_path) / "config.json"))
+    with open(Path(model_path) / "config.json", encoding="utf-8") as _f:
+        cfg = json.load(_f)
     lm   = cfg.get("text_config", cfg)
     rope = lm.get("rope_parameters", {})
 
@@ -222,7 +226,28 @@ def fp8_linear_tensor(x_fp8, scale_a, w_fp8, scale_s):
 
 _UNIT_SCALE = torch.ones(1, dtype=torch.float32, device=DEVICE)
 
+
+def _rowwise_fp8_supported() -> bool:
+    """cuBLASLt's row-wise FP8 recipe needs Hopper or newer; Ada (SM89) reports otherwise."""
+    try:
+        probe = torch.zeros(16, 16, device=DEVICE).to(torch.float8_e4m3fn)
+        torch._scaled_mm(
+            probe[:4], probe.t(),
+            scale_a=torch.ones(4, 1, device=DEVICE),
+            scale_b=torch.ones(1, 16, device=DEVICE),
+            out_dtype=DTYPE,
+        )
+        return True
+    except RuntimeError:
+        return False
+
+
+_ROWWISE_FP8 = _rowwise_fp8_supported() if torch.cuda.is_available() else False
+
+
 def _use_tens_f32_fp8(M: int, K: int, N: int) -> bool:
+    if not _ROWWISE_FP8:
+        return True
     return M >= 64 and not (K == 4096 and N == 10304)
 
 def _fp8_mm_raw(x2d, w_fp8):
@@ -363,7 +388,8 @@ def _load_draft_head(w, lm_fp8_full=None, lm_s_full=None, tp_rank: int = 0, tp_s
     if not p.exists():
         print(f"[draft head] {p} not found — using the full {VOCAB}-row lm_head")
         return
-    meta = json.load(open(p))
+    with open(p, encoding="utf-8") as _f:
+        meta = json.load(_f)
     ids  = meta["ids"]
     if meta.get("vocab") not in (None, VOCAB):
         print(f"[draft head] {p} built for vocab {meta['vocab']} != {VOCAB} — ignoring")
@@ -401,7 +427,8 @@ def _load_reasoning_draft_head(w, src_fp8, src_s, tp_rank: int = 0, tp_size: int
         p = config.ROOT / p
     if not p.exists():
         return
-    meta = json.load(open(p))
+    with open(p, encoding="utf-8") as _f:
+        meta = json.load(_f)
     ids = meta["ids"]
     if meta.get("vocab") not in (None, VOCAB):
         print(f"[reasoning draft head] {p} built for vocab {meta['vocab']} != {VOCAB} — ignoring")
@@ -429,12 +456,40 @@ def _load_reasoning_draft_head(w, src_fp8, src_s, tp_rank: int = 0, tp_size: int
     print(f"[reasoning draft head] shortlist K={len(ids)} "
           f"({w.reason_draft_lm_fp8.numel()/1e6:.1f} MB vs {src_fp8.numel()/1e6:.0f} MB full)")
 
+class _Checkpoint:
+    """Lazy view of a safetensors checkpoint.
+
+    Reads tensors on demand from memory-mapped shards instead of loading all
+    BF16 weights into host RAM simultaneously.
+    """
+
+    def __init__(self, path):
+        self.shards, self.owner = {}, {}
+        for shard in sorted(Path(path).glob("*.safetensors")):
+            handle = safe_open(shard, framework="pt", device="cpu")
+            self.shards[shard.name] = handle
+            for key in handle.keys():
+                self.owner[key] = shard.name
+        if not self.shards:
+            raise FileNotFoundError(f"No .safetensors shards in {path}")
+
+    def __iter__(self):
+        return iter(self.owner)
+
+    def __contains__(self, key):
+        return key in self.owner
+
+    def __getitem__(self, key):
+        return self.shards[self.owner[key]].get_tensor(key)
+
+    def close(self):
+        self.shards.clear()
+
+
 def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     tp_size = TP_SIZE if tp_size is None else int(tp_size)
     tp_rank = TP_RANK if tp_rank is None else int(tp_rank)
-    sd = {}
-    for shard in sorted(Path(path).glob("*.safetensors")):
-        sd.update(load_file(shard, device="cpu"))
+    sd = _Checkpoint(path)
     def t(key): return sd[key].to(DTYPE).to(DEVICE)
     def q(key): return fp8_quant_w(sd[key].to(DTYPE).to(DEVICE))
     def slice0(x):
@@ -542,7 +597,8 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     vp = "model.visual."
     if any(k.startswith(vp) for k in sd):
         import json
-        vcfg         = json.load(open(Path(path) / "config.json")).get("vision_config", {})
+        with open(Path(path) / "config.json", encoding="utf-8") as _f:
+            vcfg = json.load(_f).get("vision_config", {})
         w.vit        = W()
         w.vit.hidden = vcfg["hidden_size"]        # 768 (0.8B) or 1152 (9B)
         w.vit.heads  = vcfg["num_heads"]          # 12 or 16
@@ -597,7 +653,7 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     else:
         w.vit = None
 
-    del sd; gc.collect()
+    sd.close(); gc.collect()
     return w
 
 # ── per-request state ─────────────────────────────────────────────────────────

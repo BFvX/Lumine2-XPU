@@ -169,8 +169,9 @@ SETTINGS: tuple[Setting, ...] = (
        "注意力层 KV 缓存的数据类型。fp8 使用对应架构的 FP8 布局（SM120 等 GPU 使用分页布局，SM90 使用连续布局）；bf16 在所有 GPU 上使用连续 BF16 键值缓存，精度更高、KV 显存占用加倍，并使用 FlashAttention 解码。",
        choices=("fp8", "bf16")),
     _s("ATTENTION_BACKEND", "str", None, HARDWARE,
-       "Prefill attention: fa3 (Hopper) or fa2. Default: fa3 on SM90, fa2 elsewhere.",
-       "预填充注意力后端，可选 fa3（Hopper）或 fa2。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2。"),
+       "Prefill attention: fa3 (Hopper), fa2, or portable (PyTorch SDPA / Triton). Default: fa3 on SM90, fa2 elsewhere (portable if flash-attn is absent).",
+       "预填充注意力后端，可选 fa3（Hopper）、fa2 或 portable（PyTorch SDPA / Triton）。默认在 SM90 上使用 fa3，在其他 GPU 上使用 fa2（未安装 flash-attn 时回退为 portable）。",
+       choices=("fa2", "fa3", "portable")),
     _s("SM90_FA3_KV", "bool", "1", HARDWARE,
        "SM90: contiguous FP8 KV cache with FA3 prefill.",
        "在 SM90 上使用连续 FP8 KV 缓存，并通过 FA3 执行预填充。", advanced=True),
@@ -300,15 +301,22 @@ def validate(environ=None) -> None:
 
 # ── defaults ─────────────────────────────────────────────────────────────────
 
+def _module_installed(name: str) -> bool:
+    import importlib.util
+    return importlib.util.find_spec(name) is not None
+
+
 def recommended_backend() -> str:
-    """FA3 only builds for Hopper, so it cannot be the default everywhere."""
+    """FA3 only builds for Hopper; fall back to portable when flash-attn is absent."""
     try:
         import torch
         if torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0):
-            return "fa2"
+            return "fa2" if _module_installed("flash_attn") else "portable"
     except Exception:
         pass
-    return "fa3"
+    if _module_installed("flash_attn_interface"):
+        return "fa3"
+    return "fa2" if _module_installed("flash_attn") else "portable"
 
 
 def apply_defaults(environ: MutableMapping[str, str] | None = None) -> None:
@@ -344,8 +352,8 @@ _DOC_SECTIONS = (
      "Action-frame windows, retained thoughts and cache maintenance. Frame counts here are distinct from the token capacity set by MAX_LEN.",
      "控制动作帧窗口、保留的思考轮数和缓存整理。这里的帧数窗口与 MAX_LEN 的 token 容量是不同的限制。"),
     (SAMPLING, "sampling", "Sampling", "采样",
-     "Target-model temperature and top-p settings for thoughts and actions. Draft proposal temperatures are listed under [MTP](#mtp).",
-     "分别设置目标模型生成思考和动作时的温度与 top-p；草稿提议温度见 [MTP](#mtp) 章节。"),
+     "Target-model temperature and top-p settings for thoughts and actions. You can try adjusting them yourself for better results in a particular game. Draft proposal temperatures are listed under [MTP](#mtp).",
+     "分别设置目标模型生成思考和动作时的温度与 top-p，可以尝试自行调节以在具体游戏中获得更好的效果；草稿提议温度见 [MTP](#mtp) 章节。"),
     (MTP, "mtp", "Speculative Decoding (MTP)", "推测解码（MTP）",
      "Draft vocabularies, proposal temperatures, draft hops and MTP cache management.",
      "查询草稿词表、提议温度、草稿跳数和 MTP 缓存管理参数。"),
