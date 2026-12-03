@@ -200,7 +200,7 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
 
 ## C. 采样
 
-分别设置目标模型生成思考和动作时的温度与 top-p；草稿提议温度见 [MTP](#mtp) 章节。
+分别设置目标模型生成思考和动作时的温度与 top-p，可以尝试自行调节以在具体游戏中获得更好的效果；草稿提议温度见 [MTP](#mtp) 章节。
 
 ### 常用参数
 
@@ -634,8 +634,8 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>P2P_<wbr>STRICT_<wbr>FENCE</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">在 P2P all-reduce 中使用系统作用域的内存栅栏。 <em>（高级）</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">在 TP2 all-reduce 中使用系统作用域的内存栅栏；默认在 shm 下启用，在 p2p 下禁用。 <em>（高级）</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">TP2_<wbr>TRANSPORT</code></td>
