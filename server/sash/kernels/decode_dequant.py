@@ -71,3 +71,10 @@ def _dq_e4m3_bf16(w):
         is_pure=True,
         pack=4,
     )
+
+
+if getattr(torch.version, "hip", None) is not None:
+    @triton.jit
+    def _dq_e4m3_bf16(w):  # noqa: F811
+        """Portable e4m3 FP8 -> BF16 dequant for AMD ROCm/HIP Triton."""
+        return w.to(tl.bfloat16)
