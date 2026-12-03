@@ -274,8 +274,10 @@ def main():
         }
         from sash.kernels import sm120_fmha
         if arch.is_sm120:
-            sm120_fmha._check_cutlass_dsl_version()
-            sm120_ready = True
+            if sm120_fmha.is_available():
+                sm120_ready = True
+            else:
+                result['sm120_fmha'] = 'unavailable (falling back to paged_fp8 Triton prefill)'
         else:
             result['sm120_fmha'] = f'skipped (requires SM120; found SM{capability[0]}{capability[1]})'
     if args.smoke:
@@ -326,6 +328,14 @@ def main():
                 result['sm120_fmha_smoke'] = 'passed'
             else:
                 result['sm120_fmha_smoke'] = result['sm120_fmha']
+                if capability >= (8, 9):
+                    q_pf8 = torch.randn(1, 16, 16, 256, device='cuda', dtype=torch.bfloat16)
+                    for ns in (1, 2):
+                        out_triton = pkv.fused_prefill_attn_fp8_paged(
+                            q_pf8, kp, vp, 512, 256 ** -0.5, nsplit=ns,
+                        )
+                        assert torch.isfinite(out_triton).all()
+                    result['paged_fp8_triton_prefill_smoke'] = 'passed'
             qd_p = torch.randn(1, 4, 16, 256, device='cuda', dtype=torch.bfloat16)
             assert torch.isfinite(pkv.fused_decode_attn_fp8_paged(
                 qd_p, kp, vp, torch.tensor([12], dtype=torch.int32, device='cuda'), 4, 256 ** -0.5)).all()
