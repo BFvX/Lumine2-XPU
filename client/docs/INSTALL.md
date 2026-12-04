@@ -197,6 +197,16 @@ This lets every program of the logged-in user create input devices, which is one
 
 </details>
 
+### Compatibility notes
+
+- **KDE Plasma:** uses the portal; the first run shows KDE's screen-sharing dialog, later runs reuse the saved choice. Tested on Plasma 6.
+- **GNOME (Ubuntu 22.04/24.04):** uses the portal; install `gstreamer1.0-pipewire` and `xdg-desktop-portal-gnome`. Focus is tracked through XWayland; native Wayland games cannot be tracked. Mutter may ignore `XWarpPointer`; if the pointer confinement warning appears, set `POINTER_CONFINE=0` or disable the screen-edge hot corner.
+- **Fedora / Bazzite:** install `pipewire-gstreamer` (or the `rpm-ostree` equivalent). Flatpak Steam runs games in its own process namespace, so use manual focus instead of `process_name`.
+- **X11:** captures through `ximagesrc`; `--monitor-index` selects the monitor.
+- **NixOS:** not supported out of the box; `ctypes` needs the X11/GStreamer libraries on the loader path, so use a wrapper at your own risk.
+- **Steam Gaming Mode / gamescope:** not supported; use Desktop Mode and an X11/XWayland game window.
+- **FPS / pointer lock:** set `POINTER_CONFINE=0` if the game needs the pointer outside the selected window.
+
 ### Run
 
 Open the game, enter a playable scene, then run from `client/`:

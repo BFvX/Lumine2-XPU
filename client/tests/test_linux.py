@@ -1343,6 +1343,7 @@ class PointerConfineTests(unittest.TestCase):
 
         def warp_pointer(self, x, y):
             self.warps.append((x, y))
+            self.pointer = (x, y)
 
     def confine(self, pointer, env=None):
         display = self.Display(pointer)
@@ -1371,6 +1372,18 @@ class PointerConfineTests(unittest.TestCase):
         moved, warps = self.confine((0, 0), env={"POINTER_CONFINE": "0"})
         self.assertFalse(moved)
         self.assertEqual(warps, [])
+
+    def test_an_ignored_warp_is_not_reported_as_confined(self):
+        class IgnoringDisplay(self.Display):
+            def warp_pointer(self, x, y):
+                self.warps.append((x, y))
+
+        display = IgnoringDisplay((0, 500))
+        with patch.object(linux_desktop, "_x11", return_value=display), \
+                patch.dict(os.environ, {"POINTER_CONFINE": ""}), \
+                redirect_stdout(io.StringIO()):
+            self.assertFalse(linux_desktop.confine_pointer(11))
+        self.assertEqual(display.warps, [(108, 291)])
 
 
 if __name__ == "__main__":
