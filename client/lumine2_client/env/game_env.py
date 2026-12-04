@@ -319,6 +319,9 @@ class GeneralGameEnv(gym.Env):
             self.refocus_game_window()
         else:
             self.game_hwnd, self.game_pid = desktop.foreground_game_window()
+        center_pointer = getattr(desktop, "center_pointer", None)
+        if center_pointer is not None:
+            center_pointer(self.game_hwnd)
         if desktop.capslock_on():
             self.active_keys.add("capslock")
             try:
@@ -480,8 +483,14 @@ class GeneralGameEnv(gym.Env):
         if self._executing_realtime:
             self._assert_game_focus()
 
+    def _confine_pointer(self):
+        confine = getattr(desktop, "confine_pointer", None)
+        if confine is not None and self.game_hwnd:
+            confine(self.game_hwnd)
+
     def _execute_one_step(self, action):
         self._check_realtime_input()
+        self._confine_pointer()
         mouse, keys = action
         if (len(mouse) != 3 or any(isinstance(value, bool) or not isinstance(value, Integral)
                                    for value in mouse) or
@@ -507,6 +516,7 @@ class GeneralGameEnv(gym.Env):
             result = inputs.move_mouse(x, y)
             if result is False or result is None:
                 raise RuntimeError("Input mouse movement failed")
+            self._confine_pointer()
         if wheel:
             self._check_realtime_input()
             result = inputs.scroll(clicks=int(wheel))

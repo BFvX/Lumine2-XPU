@@ -66,6 +66,8 @@ When `MODEL_API_KEY` is set, the client sends a bearer credential on health, res
   </tbody>
 </table>
 
+On Linux, `POINTER_CONFINE=0` disables keeping the virtual pointer inside the selected game window.
+
 The service configures temperature and top-p. It must expose the selected chat endpoint and its companion `/health` and `/reset` routes, with context and reasoning settings reported by `/health`. [Lumine API](../../server/docs/API.md)
 
 <a id="games"></a>
