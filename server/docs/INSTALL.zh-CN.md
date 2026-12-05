@@ -232,7 +232,7 @@ python -m unittest tests.test_portable_kernels tests.test_paged_kv tests.test_co
 **3. 在 Windows 上直接启动服务：**
 
 ```powershell
-$env:MODEL_PATH = "D:\models\Lumine2"
+$env:MODEL_PATH = "<path-to-model>"
 # 16 GB 显卡与游戏同跑时，建议同时设置：$env:MAX_LEN = "32768"
 python -m sash.server --port 8000 --idle-reset-secs 3600
 ```
@@ -242,7 +242,7 @@ python -m sash.server --port 8000 --idle-reset-secs 3600
 如需验证完整模型在预热后的零 Triton JIT 行为：
 
 ```powershell
-$env:MODEL_PATH = "D:\models\Lumine2"
+$env:MODEL_PATH = "<path-to-model>"
 $env:STRICT_NO_POST_WARMUP_JIT = "1"
 python -m sash.check_install --verify-warmup
 ```

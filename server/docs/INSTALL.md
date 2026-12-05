@@ -232,7 +232,7 @@ python -m unittest tests.test_portable_kernels tests.test_paged_kv tests.test_co
 **3. Start Server directly on Windows:**
 
 ```powershell
-$env:MODEL_PATH = "D:\models\Lumine2"
+$env:MODEL_PATH = "<path-to-model>"
 # On 16 GB GPUs sharing VRAM with a game, also set: $env:MAX_LEN = "32768"
 python -m sash.server --port 8000 --idle-reset-secs 3600
 ```
@@ -242,7 +242,7 @@ First launch compiles and caches Triton (and on SM120, CuTeDSL) kernels to disk 
 To verify zero post-warmup Triton JIT specializations against your model checkpoint:
 
 ```powershell
-$env:MODEL_PATH = "D:\models\Lumine2"
+$env:MODEL_PATH = "<path-to-model>"
 $env:STRICT_NO_POST_WARMUP_JIT = "1"
 python -m sash.check_install --verify-warmup
 ```
