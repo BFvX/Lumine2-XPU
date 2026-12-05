@@ -341,3 +341,10 @@ First, make sure your runtime settings are correct:
 
 > [!IMPORTANT]
 > **The last step is especially easy to overlook—make sure this setting is Off!** Restoring the default mouse sensitivity in Windows and the game does not replace disabling this option separately. It adjusts pointer displacement based on mouse movement speed, which can cause the model to overshoot GUI targets and struggle to click buttons accurately.
+
+## Community Projects & Third-Party Integrations
+
+We welcome community ports, desktop launchers, inference backends, and tooling built around the Lumine 2 weights and [API](server/docs/API.md). Community projects are maintained independently by their authors—please review their documentation, licenses, and security posture before use.
+
+> [!NOTE]
+> Community ports using aggressive quantization (<8-bit), reduced resolution (<720p), CPU/RAM offloading, or >200 ms control loops trade visual reading accuracy and combat responsiveness for lower VRAM footprints, and do not reflect baseline Lumine 2 capability.
