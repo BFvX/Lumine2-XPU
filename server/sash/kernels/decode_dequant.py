@@ -7,6 +7,7 @@ clamped to +/-448 by the existing quantizer and never produce these codes.
 import torch
 import triton
 import triton.language as tl
+from triton.language.target_info import cuda_capability_geq
 
 
 def require_finite_weights(w):
@@ -43,6 +44,9 @@ def _dq_e4m3_bf16(w):
     e=15 is a live finite exponent here and the bit trick cannot tell them
     apart.  `fp8_quant_w` clamps to +/-448 and never emits them.
     """
+    # `mul.rn.bf16x2` requires SM90+ (Hopper/Blackwell); Ada (SM89) uses hardware e4m3->fp16->bf16.
+    if not cuda_capability_geq(9, 0):
+        return w.to(tl.float16).to(tl.bfloat16)
     return tl.inline_asm_elementwise(
         asm="""
         {

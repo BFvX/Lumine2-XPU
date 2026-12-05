@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Server</h3>
-      <p align="center">实时 FP8 推理引擎<br>SASH 上下文管理 · OpenAI 兼容接口<br><sub>Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
+      <p align="center">实时 FP8 推理引擎<br>SASH 上下文管理 · OpenAI 兼容接口<br><sub>Linux / WSL2 / 原生 Windows · Python 3.13</sub></p>
       <p align="center"><a href="server/README.zh-CN.md">了解组件</a> · <a href="server/docs/INSTALL.zh-CN.md">安装指南</a> · <a href="server/docs/API.zh-CN.md">API 接口</a></p>
     </td>
     <td width="50%" align="center" valign="top">
@@ -45,7 +45,7 @@
 
 | 组件 | 操作系统 | Python | 硬件与运行环境 |
 |---|---|---|---|
-| **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04 或 WSL2） | 3.13 | NVIDIA **RTX 5090** 或 **H100**（目前仅在这两款显卡上完成适配与测试，其他型号不保证可用）；CUDA **13.0 / 13.3**；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
+| **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04 或 WSL2），或[原生 Windows `x64`](server/docs/INSTALL.zh-CN.md#native-windows)（免编译） | 3.13 | NVIDIA **RTX 50 系（SM120）**、**H100（SM90）**或 **RTX 40 系（SM89）**；Linux/WSL2 需 CUDA **13.0 / 13.3**（原生 Windows 无需安装）；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
 | **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本地 WSL2 或远端 Linux 服务器）。 |
 
 **实时推理速度与显存占用**（每 200 ms 输入一帧新画面，常规动作需在 **200 ms** 内返回）：

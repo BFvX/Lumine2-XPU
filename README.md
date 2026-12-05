@@ -32,7 +32,7 @@
   <tr>
     <td width="50%" align="center" valign="top">
       <h3 align="center">Lumine 2 Server</h3>
-      <p align="center">Real-time FP8 serving engine<br>SASH context management · OpenAI API<br><sub>Linux / WSL2 · Python 3.13 · CUDA 13.0 / 13.3</sub></p>
+      <p align="center">Real-time FP8 serving engine<br>SASH context management · OpenAI API<br><sub>Linux / WSL2 / Native Windows · Python 3.13</sub></p>
       <p align="center"><a href="server/README.md">Overview</a> · <a href="server/docs/INSTALL.md">Installation</a> · <a href="server/docs/API.md">API</a></p>
     </td>
     <td width="50%" align="center" valign="top">
@@ -45,7 +45,7 @@
 
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
-| **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2) | 3.13 | NVIDIA **RTX 5090** or **H100** (currently the only GPUs adapted and tested; other GPUs are not guaranteed to work); CUDA **13.0 / 13.3**; ≥16 GB VRAM (24 GB+ recommended). |
+| **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2), or [Native Windows `x64`](server/docs/INSTALL.md#native-windows) (zero C++ build) | 3.13 | NVIDIA **RTX 50-series (SM120)**, **H100 (SM90)**, or **RTX 40-series (SM89)**; Linux/WSL2 needs CUDA **13.0 / 13.3** (not needed on native Windows); ≥16 GB VRAM (24 GB+ recommended). |
 | **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):

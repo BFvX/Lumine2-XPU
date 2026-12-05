@@ -216,7 +216,14 @@ class PagedFP8Backend(KVCacheBackend):
         dtype: torch.dtype,
     ):
         super().__init__(arch, q_heads, kv_heads, head_dim, dtype)
-        self.uses_sm120_prefill = arch.is_sm120
+        if arch.is_sm120:
+            from sash.kernels import sm120_fmha
+            self.uses_sm120_prefill = sm120_fmha.is_available()
+        self.uses_triton_fp8_prefill = (
+            not self.uses_sm120_prefill
+            and arch.capability >= (8, 9)
+            and (head_dim & (head_dim - 1)) == 0
+        )
 
     def init_executor_state(self, ex, max_seq_len: int, device) -> None:
         from sash.kernels import paged_kv as _pkv
@@ -290,6 +297,8 @@ class PagedFP8Backend(KVCacheBackend):
                 sm_scale=self.sm_scale, max_seqlen_q=T, kv_tile_ranges=ex._pf_ranges, lse=lse,
             )
             return o.unsqueeze(0) if nc == 1 else _pkv.merge_split_kv(o, lse, T, nc)
+        if self.uses_triton_fp8_prefill:
+            return _pkv.fused_prefill_attn_fp8_paged(q, kc, vc, end, self.sm_scale)
         k_all = _pkv.paged_gather_tokens(kc, 0, end).to(self.dtype)
         v_all = _pkv.paged_gather_tokens(vc, 0, end).to(self.dtype)
         return flash_attn_func(q, k_all, v_all, causal=True)
@@ -342,13 +351,19 @@ class PagedFP8Backend(KVCacheBackend):
         self._sweep_orthogonal_slides(ex)
 
     def warmup_attn_splits(self, ex) -> None:
-        """Warm SM120 paged split-KV merge kernel across aligned, unaligned, and single-token T."""
-        if not self.uses_sm120_prefill or not ex.kv:
+        """Warm paged split-KV prefill & merge kernels across aligned, unaligned, and single-token T."""
+        if not ex.kv or (not self.uses_sm120_prefill and not self.uses_triton_fp8_prefill):
             return
         from sash.kernels import paged_kv as _pkv
 
         first_layer = next(iter(ex.kv.values()))
-        dev = first_layer[0].device
+        kc, vc = first_layer
+        dev = kc.device
+        if self.uses_triton_fp8_prefill:
+            q = torch.zeros((1, 16, self.q_heads, self.head_dim), dtype=self.dtype, device=dev)
+            kv_len = min(256, self.max_seq_len)
+            for nsplit in (1, 2):
+                _pkv.fused_prefill_attn_fp8_paged(q, kc, vc, kv_len, self.sm_scale, nsplit=nsplit)
         for t_q in (1, 16, 17, 64, 893, 896):
             for nc in (2, 16):
                 o_s = torch.empty((t_q * nc, self.q_heads, self.head_dim), dtype=self.dtype, device=dev)
