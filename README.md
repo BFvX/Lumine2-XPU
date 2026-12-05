@@ -46,7 +46,7 @@
 | Component | OS | Python | Hardware & Runtime |
 |---|---|---|---|
 | **Server** (`server/`) | Linux `x86_64` (Ubuntu 22.04/24.04 or WSL2), or [Native Windows `x64`](server/docs/INSTALL.md#native-windows) (zero C++ build) | 3.13 | NVIDIA **RTX 50-series (SM120)**, **H100 (SM90)**, or **RTX 40-series (SM89)**; Linux/WSL2 needs CUDA **13.0 / 13.3** (not needed on native Windows); ≥16 GB VRAM (24 GB+ recommended). |
-| **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (`localhost` via WSL2 or remote Linux host). |
+| **Client** (`client/`) | Windows 10 / 11 | 3.10+ | Running PC game + reachable Server (`localhost` via native Windows or WSL2, or a remote Linux host). |
 
 **Real-Time Inference Speed & VRAM** (one new frame every 200 ms; routine actions must respond within **200 ms**):
 
@@ -60,7 +60,7 @@
 
 ## Quick Start
 
-On a single **RTX 5090 D v2 Windows PC**, the game and Client run natively on Windows while Server runs in WSL2. **Install once, then start Server and launch Client with Python.** For a separate Linux GPU server, no WSL2 is needed (see [separate Linux server setup](#remote-server)).
+On a single **RTX 5090 D v2 Windows PC**, the game and Client run natively on Windows while Server runs in WSL2. **Install once, then start Server and launch Client with Python.** For a separate Linux GPU server, no WSL2 is needed (see [separate Linux server setup](#remote-server)). You can also skip WSL2 and run Server natively on Windows (see the [native Windows option](#native-windows-server); not yet fully tested across different hardware).
 
 <a id="prepare"></a>
 
@@ -116,6 +116,30 @@ For example: `KV_CACHE_DTYPE=bf16 bash start.sh --idle-reset-secs 3600`.
 - **Port & more options:** To use a different port, pass `--port <PORT>` and update `MODEL_API_URL` on the client to match. See [startup parameters and examples](server/docs/CONFIGURATION.md#startup-examples) and the [configuration appendix](server/docs/CONFIGURATION.md).
 
 </details>
+
+<a id="native-windows-server"></a>
+
+#### Optional: run Server natively on Windows (no WSL2; not yet fully tested across different hardware)
+
+Besides WSL2, Server can also run directly on Windows (RTX 50-series and RTX 40-series GPUs). No WSL2, Visual Studio or CUDA Toolkit is required; you only need a recent NVIDIA GPU driver and Python 3.13. After optimization, the native Windows path reaches inference speed comparable to the WSL2 path, but it has **not yet been fully tested across different hardware**. If you run into problems, use the WSL2 setup above instead.
+
+In **Windows PowerShell**, from the project's `server/` directory:
+
+```powershell
+# First-time environment setup
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cu130
+python -m pip install -e .
+python -m sash.check_install --smoke
+
+# Start the inference server (use the Windows path of your local model directory)
+$env:MODEL_PATH = "<path-to-model>"
+python -m sash.server --port 8000 --idle-reset-secs 3600
+```
+
+The first launch compiles and caches kernels, so it takes a little longer. As with WSL2, wait until the terminal shows **`Uvicorn running on ...:8000`**, keep that terminal open, then start Client in step 3. For full details, including installation with `uv`, cache directories and VRAM settings, see [Native Windows installation](server/docs/INSTALL.md#native-windows).
 
 <a id="play"></a>
 <a id="client-setup"></a>

@@ -46,7 +46,7 @@
 | 组件 | 操作系统 | Python | 硬件与运行环境 |
 |---|---|---|---|
 | **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04 或 WSL2），或[原生 Windows `x64`](server/docs/INSTALL.zh-CN.md#native-windows)（免编译） | 3.13 | NVIDIA **RTX 50 系（SM120）**、**H100（SM90）**或 **RTX 40 系（SM89）**；Linux/WSL2 需 CUDA **13.0 / 13.3**（原生 Windows 无需安装）；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
-| **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本地 WSL2 或远端 Linux 服务器）。 |
+| **客户端**（`client/`） | Windows 10 / 11 | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本机原生 Windows 或 WSL2，或远端 Linux 服务器）。 |
 
 **实时推理速度与显存占用**（每 200 ms 输入一帧新画面，常规动作需在 **200 ms** 内返回）：
 
@@ -60,7 +60,7 @@
 
 ## 快速开始
 
-以单台 **RTX 5090 D v2 Windows 电脑**为例：游戏和 Client 在 Windows 原生运行，Server 通过 WSL2 使用 Linux 推理依赖。**首次安装一次，以后只需启动服务再用 Python 运行客户端。** 若使用独立 Linux GPU 服务器，则无需 WSL2（见[分机部署说明](#remote-server)）。
+以单台 **RTX 5090 D v2 Windows 电脑**为例：游戏和 Client 在 Windows 原生运行，Server 通过 WSL2 使用 Linux 推理依赖。**首次安装一次，以后只需启动服务再用 Python 运行客户端。** 若使用独立 Linux GPU 服务器，则无需 WSL2（见[分机部署说明](#remote-server)）。也可以不装 WSL2，直接在 Windows 上原生运行 Server（见[原生 Windows 方案](#native-windows-server)，尚未在各型号机器上经过充分测试）。
 
 <a id="prepare"></a>
 
@@ -116,6 +116,30 @@ KV_CACHE_DTYPE=bf16
 - **端口与更多参数：** 如需修改端口，添加 `--port <端口>` 并同步更新客户端的 `MODEL_API_URL`。更多示例见[启动参数与示例](server/docs/CONFIGURATION.zh-CN.md#startup-examples)和[配置附录](server/docs/CONFIGURATION.zh-CN.md)。
 
 </details>
+
+<a id="native-windows-server"></a>
+
+#### 可选：在原生 Windows 上运行 Server（无需 WSL2，尚未在各型号机器上经过充分测试）
+
+除 WSL2 外，Server 也可以直接在 Windows 上运行（支持 RTX 50 系与 RTX 40 系显卡），无需安装 WSL2、Visual Studio 或 CUDA Toolkit，只需较新的 NVIDIA 显卡驱动和 Python 3.13。经过优化后，原生 Windows 方案的推理速度与 WSL2 方案相当，但目前**尚未在各型号机器上经过充分测试**；如遇问题，建议改用上面的 WSL2 方案。
+
+在项目 `server/` 目录的 **Windows PowerShell** 中执行：
+
+```powershell
+# 首次安装环境
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install torch==2.12.0 torchvision==0.27.0 --index-url https://download.pytorch.org/whl/cu130
+python -m pip install -e .
+python -m sash.check_install --smoke
+
+# 启动推理服务（填入本地模型目录的 Windows 路径）
+$env:MODEL_PATH = "<path-to-model>"
+python -m sash.server --port 8000 --idle-reset-secs 3600
+```
+
+首次启动需要编译并缓存 kernel，耗时会稍长。同样等到终端出现 **`Uvicorn running on ...:8000`** 后保持此终端运行，再按第 3 步启动 Client。完整说明（包括 `uv` 安装方式、缓存目录和显存设置）见[原生 Windows 安装与测试](server/docs/INSTALL.zh-CN.md#native-windows)。
 
 <a id="play"></a>
 <a id="client-setup"></a>
