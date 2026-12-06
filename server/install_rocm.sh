@@ -38,6 +38,11 @@ if [[ -f "$CACHE_DIR/launch.env" ]]; then
     MODEL_DIR=${MODEL_DIR:-${LUMINE_MODEL_PATH:-}}
     VENV_DIR=${VENV_DIR:-${LUMINE_VENV_DIR:-}}
     ROCM_PATH=${ROCM_PATH:-${LUMINE_ROCM_PATH:-}}
+    CC=${CC:-${LUMINE_CC:-}}
+    TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=${TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL:-${LUMINE_TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL:-}}
+    HSA_ENABLE_DXG_DETECTION=${HSA_ENABLE_DXG_DETECTION:-${LUMINE_HSA_ENABLE_DXG_DETECTION:-}}
+    ROCPROFILER_REGISTER_ENABLED=${ROCPROFILER_REGISTER_ENABLED:-${LUMINE_ROCPROFILER_REGISTER_ENABLED:-}}
+    HSA_OVERRIDE_GFX_VERSION=${HSA_OVERRIDE_GFX_VERSION:-${LUMINE_HSA_OVERRIDE_GFX_VERSION:-}}
 fi
 VENV_DIR=${VENV_DIR:-$APP_DIR/.venv}
 ROCM_PATH=${ROCM_PATH:-/opt/rocm}
@@ -73,16 +78,18 @@ if [[ -n "${CC:-}" ]]; then
 fi
 export TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL="${TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL:-1}"
 
+if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
+    export HSA_OVERRIDE_GFX_VERSION
+fi
+
 IS_WSL=0
 if [[ -e /dev/dxg ]]; then
     IS_WSL=1
-    cleaned_path=$(printf '%s' "$PATH" | tr ':' '\n' | { grep -v '^/mnt/' || true; } | paste -sd:)
+    # Strip WSL2 Windows drive mounts (/mnt/c, etc.) so ROCm/Triton use Linux toolchains.
+    cleaned_path=$(printf '%s' "$PATH" | tr ':' '\n' | { grep -Ev '^/mnt/[a-zA-Z](/|$)' || true; } | paste -sd:)
     export PATH="$ROCM_PATH/bin${cleaned_path:+:$cleaned_path}"
     export HSA_ENABLE_DXG_DETECTION="${HSA_ENABLE_DXG_DETECTION:-1}"
     export ROCPROFILER_REGISTER_ENABLED="${ROCPROFILER_REGISTER_ENABLED:-0}"
-    if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
-        export HSA_OVERRIDE_GFX_VERSION
-    fi
 else
     export PATH="$ROCM_PATH/bin:$PATH"
 fi
@@ -93,6 +100,7 @@ printf '\n[1/2] 验证 AMD ROCm GPU 与 SASH 内核 / Verifying AMD ROCm GPU and
 "$VENV_DIR/bin/python" -m sash.check_install --smoke
 
 printf '\n[2/2] 保存启动配置 / Saving launch configuration\n'
+mkdir -p "$CACHE_DIR"
 umask 077
 tmp_env="$CACHE_DIR/launch.env.tmp"
 {
@@ -103,15 +111,15 @@ tmp_env="$CACHE_DIR/launch.env.tmp"
         printf 'LUMINE_CC=%q\n' "$CC"
     fi
     printf 'LUMINE_TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL=%q\n' "$TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL"
+    if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
+        printf 'LUMINE_HSA_OVERRIDE_GFX_VERSION=%q\n' "$HSA_OVERRIDE_GFX_VERSION"
+    fi
     if ((IS_WSL)); then
         printf 'LUMINE_HSA_ENABLE_DXG_DETECTION=%q\n' "${HSA_ENABLE_DXG_DETECTION:-1}"
         printf 'LUMINE_ROCPROFILER_REGISTER_ENABLED=%q\n' "${ROCPROFILER_REGISTER_ENABLED:-0}"
-        if [[ -n "${HSA_OVERRIDE_GFX_VERSION:-}" ]]; then
-            printf 'LUMINE_HSA_OVERRIDE_GFX_VERSION=%q\n' "$HSA_OVERRIDE_GFX_VERSION"
-        fi
     fi
 } > "$tmp_env"
 mv -f "$tmp_env" "$CACHE_DIR/launch.env"
 
-printf '\nAMD ROCm server setup complete!\n'
-printf 'Start server with: cd "%s" && bash start.sh --idle-reset-secs 3600\n' "$APP_DIR"
+printf '\nAMD ROCm 服务端配置完成 / AMD ROCm server setup complete!\n'
+printf '下一步 / Next: cd "%s" && bash start.sh --idle-reset-secs 3600\n' "$APP_DIR"

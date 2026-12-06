@@ -187,15 +187,17 @@ VIT_THETA        = 10000.0  # vision RoPE theta (same across model sizes)
 
 # ── FP8 quant ─────────────────────────────────────────────────────────────────
 _FP8MAX = float(torch.finfo(torch.float8_e4m3fn).max)  # 448.0
+_FP8_QUANT_CHUNK_THRESHOLD = 64_000_000
+_FP8_QUANT_CHUNK_ELEMS = 32_000_000
 
 def fp8_quant_w(w):
     from sash.kernels.decode_dequant import require_finite_weights
-    if w.ndim >= 2 and w.numel() > 64_000_000:
+    if w.ndim >= 2 and w.numel() > _FP8_QUANT_CHUNK_THRESHOLD:
         # Chunk huge weights (e.g. lm_head [248320, 4096] = 1B elems / 4 GB fp32)
         # to cap peak VRAM and avoid ROCm reduction hangs on >2 GB tensors.
         rows = w.shape[0]
         row_elems = max(1, w.numel() // rows)
-        chunk = max(1, 32_000_000 // row_elems)
+        chunk = max(1, _FP8_QUANT_CHUNK_ELEMS // row_elems)
         amax = torch.zeros((), dtype=torch.float32, device=w.device)
         for i in range(0, rows, chunk):
             c = w[i : i + chunk]

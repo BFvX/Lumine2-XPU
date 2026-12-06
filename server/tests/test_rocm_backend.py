@@ -73,24 +73,25 @@ class ROCmConfigAndDispatchTests(unittest.TestCase):
             importlib.reload(ab)
 
     def test_probe_fp8_mm_supported_requires_both_bf16_and_fp32_out_dtypes(self):
-        arch_profile._FP8_MM_CACHE.clear()
         seen_dtypes = []
+        fake_probe = torch.zeros(16, 16, dtype=torch.bfloat16)
+        fake_unit = torch.ones(1, dtype=torch.float32)
 
         def fake_scaled_mm(*args, out_dtype=None, **kwargs):
             seen_dtypes.append(out_dtype)
             if out_dtype == torch.float32:
                 raise RuntimeError("fp32 output unsupported")
-            return torch.zeros(16, 16, dtype=out_dtype)
+            return fake_probe
 
         with (
+            patch.dict(arch_profile._FP8_MM_CACHE, {}, clear=True),
             patch.object(arch_profile, "_resolve_device_index", return_value=0),
-            patch.object(torch, "zeros", return_value=torch.empty(16, 16, dtype=torch.bfloat16)),
-            patch.object(torch, "ones", return_value=torch.empty(1, dtype=torch.float32)),
+            patch.object(torch, "zeros", return_value=fake_probe),
+            patch.object(torch, "ones", return_value=fake_unit),
             patch.object(torch, "_scaled_mm", side_effect=fake_scaled_mm),
         ):
             self.assertFalse(arch_profile.probe_fp8_mm_supported("cuda:0"))
             self.assertEqual(seen_dtypes, [torch.bfloat16, torch.float32])
-        arch_profile._FP8_MM_CACHE.clear()
 
     @unittest.skipUnless(torch.cuda.is_available(), "requires GPU")
     def test_use_tens_f32_fp8_false_when_fp8_mm_unsupported(self):
@@ -119,6 +120,7 @@ class ROCmConfigAndDispatchTests(unittest.TestCase):
         try:
             from sash import engine
 
+            torch.manual_seed(0)
             with (
                 patch.object(engine, "_SUPPORTS_FP8_MM", False),
                 patch.object(engine, "_ROWWISE_FP8", False),
@@ -139,6 +141,37 @@ class ROCmConfigAndDispatchTests(unittest.TestCase):
                     out = engine._fp8_linear_or_raw(x_fp8, sa, w_fp8, ws, raw_ok=True)
                     mock_gemv.assert_called_once()
                     self.assertEqual(tuple(out.shape), (1, 4, 32))
+
+                # Verify M > 4 and fp8_linear_tensor fall back to BF16 F.linear without _scaled_mm.
+                x_m8 = (torch.randn(1, 8, 64, device="cuda", dtype=torch.bfloat16) * 0.5)
+                w_bf16 = (torch.randn(32, 64, device="cuda", dtype=torch.bfloat16) * 0.5)
+                x_m8_fp8, sa_m8 = engine.fp8_quant_act(x_m8)
+                x_t_fp8, sa_t = engine.fp8_quant_tensor(x_m8.reshape(8, 64))
+                w_q, ws_q = engine.fp8_quant_w(w_bf16)
+                w_qt, ws_qt = engine.fp8_quant_w_tensor(w_bf16)
+                with patch.object(torch, "_scaled_mm", side_effect=AssertionError("must not call _scaled_mm")):
+                    out_m8 = engine._fp8_linear_or_raw(x_m8_fp8, sa_m8, w_q, ws_q, raw_ok=True)
+                    out_tens = engine.fp8_linear_tensor(x_t_fp8.reshape(1, 8, 64), sa_t, w_qt, ws_qt)
+                ref_m8 = torch.nn.functional.linear(
+                    x_m8_fp8.reshape(8, 64).float() * sa_m8.float(),
+                    w_q.float(),
+                ) * ws_q.float()
+                ref_tens = torch.nn.functional.linear(
+                    x_t_fp8.float() * (sa_t * ws_qt).float(),
+                    w_qt.float(),
+                )
+                torch.testing.assert_close(out_m8.reshape(8, 32).float(), ref_m8, atol=5e-2, rtol=2e-2)
+                torch.testing.assert_close(out_tens.reshape(8, 32).float(), ref_tens, atol=5e-2, rtol=2e-2)
+
+                # Verify chunked fp8_quant_w matches the single-shot quantization path bit-for-bit.
+                w_ref_fp8, ws_ref = engine.fp8_quant_w(w_bf16)
+                with (
+                    patch.object(engine, "_FP8_QUANT_CHUNK_THRESHOLD", 128),
+                    patch.object(engine, "_FP8_QUANT_CHUNK_ELEMS", 512),
+                ):
+                    w_chk_fp8, ws_chk = engine.fp8_quant_w(w_bf16)
+                self.assertTrue(torch.equal(w_chk_fp8.view(torch.uint8), w_ref_fp8.view(torch.uint8)))
+                self.assertTrue(torch.equal(ws_chk, ws_ref))
         finally:
             if not already_loaded:
                 sys.modules.pop("sash.engine", None)
