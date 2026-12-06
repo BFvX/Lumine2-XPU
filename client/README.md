@@ -64,13 +64,15 @@ Match the API port to Server in step 2. `--start-delay 5` waits five seconds bef
 
 Client connects to the already-running service specified by `MODEL_API_URL` and loads the Cyberpunk 2077 prompt. Switch to the game window during the countdown; stop with **Ctrl+F12** or **Ctrl+C**. Set tasks and process names in [config.json](config.json), or use `--game`, `--instruction` and `--process-name`.
 
+For a separate Linux server, replace `MODEL_API_URL` in the example with `http://<server-address>:<port>/v1/chat/completions`, matching the server port. See [installation](docs/INSTALL.md) for the full workflow and logs, and [connection settings](docs/CONFIGURATION.md#connection) for connection options.
+
 ### Optional adaptive movement handoff
 
-The default handoff uses the existing release-key configuration. To continue a held movement across a variable-latency reply, add these optional settings to your existing configuration:
+The default handoff uses the existing release-key configuration. To continue a held movement while the next action is pending, merge these settings into your game's configuration.
 
 ```json
 {
-  "action_continuity": {"mode": "adaptive", "max_extension_ms": 250, "visual_feedback": true},
+  "action_continuity": {"mode": "adaptive", "max_extension_ms": 180, "visual_feedback": true},
   "games": {
     "cyberpunk_2077_en": {
       "action_profile": {"W": "continuous", "A": "continuous", "S": "continuous", "D": "continuous", "Space": "pulse"}
@@ -79,11 +81,7 @@ The default handoff uses the existing release-key configuration. To continue a h
 }
 ```
 
-Assign `continuous` only to movement keys that can safely stay held in your game's current configuration. Other supported values are `pulse`, `model_timed`, `relative_motion`, and `unknown`. Mouse buttons and relative motion follow model timing. An absent game profile retains zero movement after the batch. Adaptive mode checks observation freshness and foreground focus during the wait. With visual feedback enabled, a small thumbnail change also has to support the handoff. Stops, new action batches, disconnects and the operator stop hotkey release the retained keys. Evaluation logs include the original and completed model slices, held interval and release reason.
-
-With a windowed game, use `--capture-window` and the selected game process so the model and the visual handoff check receive the same window. The client's monitor capture remains the default.
-
-For a separate Linux server, replace `MODEL_API_URL` in the example with `http://<server-address>:<port>/v1/chat/completions`, matching the server port. See [installation](docs/INSTALL.md) for the full workflow and logs, and [connection settings](docs/CONFIGURATION.md#connection) for connection options.
+Only explicitly profiled `continuous` movement keys can stay held after the last slice. The adaptive timeout defaults to 180 ms and is capped at 250 ms. Replies containing a thought are excluded from the latency estimate and release any continued movement when received. The client logs six-slice completion and the handoff interval separately. [Adaptive handoff settings and log fields](docs/CONFIGURATION.md#adaptive-handoff)
 
 ## 2. Find the Details
 
@@ -135,4 +133,4 @@ After restructuring the package or changing its command entry point, rerun `pyth
 
 ## 4. License
 
-Original Lumine 2 code and documentation are licensed under the [Apache License 2.0](LICENSE). Third-party dependencies retain their respective licenses and copyright notices.
+Original Lumine 2 code and documentation are licensed under the [Apache License 2.0](../LICENSE). Third-party dependencies retain their respective licenses and copyright notices.

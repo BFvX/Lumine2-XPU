@@ -9,6 +9,9 @@ import time
 from lumine2_client.model.action_protocol import canonical_key
 
 
+MAX_EXTENSION_MS = 250
+
+
 class ActionKind(str, Enum):
     CONTINUOUS = "continuous"
     PULSE = "pulse"
@@ -20,21 +23,22 @@ class ActionKind(str, Enum):
 @dataclass(frozen=True)
 class ContinuitySettings:
     mode: str = "default"
-    max_extension_ms: int = 250
+    max_extension_ms: int = 180
     visual_feedback: bool = True
+
+    def __post_init__(self):
+        if self.mode not in ("default", "adaptive"):
+            raise ValueError("mode must be default or adaptive")
+        if type(self.max_extension_ms) is not int or not 0 <= self.max_extension_ms <= MAX_EXTENSION_MS:
+            raise ValueError(f"max_extension_ms must be an integer between 0 and {MAX_EXTENSION_MS}")
+        if type(self.visual_feedback) is not bool:
+            raise ValueError("visual_feedback must be boolean")
 
     @classmethod
     def read(cls, value):
         if not isinstance(value, dict) or value.keys() - {"mode", "max_extension_ms", "visual_feedback"}:
             raise ValueError("expected mode, max_extension_ms and/or visual_feedback")
-        settings = cls(**value)
-        if settings.mode not in ("default", "adaptive"):
-            raise ValueError("mode must be default or adaptive")
-        if type(settings.max_extension_ms) is not int or not 0 <= settings.max_extension_ms <= 1000:
-            raise ValueError("max_extension_ms must be an integer between 0 and 1000")
-        if type(settings.visual_feedback) is not bool:
-            raise ValueError("visual_feedback must be boolean")
-        return settings
+        return cls(**value)
 
 
 def action_profile(value):
@@ -61,13 +65,13 @@ class Observation:
 
 
 class LatencyEstimate:
-    """Use a smoothed duration and a decaying tail without delaying fast replies."""
+    """Estimate action-only latency with a smoothed duration and a decaying tail."""
 
     def __init__(self):
         self.mean = self.tail = 0.0
 
-    def observe(self, seconds):
-        if not math.isfinite(seconds) or not 0 < seconds <= 60:
+    def observe(self, seconds, *, reasoning_emitted=False):
+        if reasoning_emitted or not math.isfinite(seconds) or not 0 < seconds <= 60:
             return
         self.mean = self.mean * 0.75 + seconds * 0.25 if self.mean else seconds
         self.tail = max(seconds, self.tail * 0.90)
@@ -91,8 +95,8 @@ class ActionContinuity:
             return frozenset()
         return self.continuous.intersection(active_keys, *(keys for _, keys in tail))
 
-    def budget_end(self, now, requested_at, prediction):
-        return min(now + self.settings.max_extension_ms / 1000, requested_at + prediction)
+    def budget_end(self, batch_finished_at, requested_at, prediction):
+        return min(batch_finished_at + self.settings.max_extension_ms / 1000, requested_at + prediction)
 
     @staticmethod
     def _motion(previous, current):
@@ -116,7 +120,7 @@ class ActionContinuity:
         return None
 
     def handoff(self, game, action, successor, requested_at, prediction, focus, observation, record,
-                *, clock=time.monotonic, wait_for_reply=wait):
+                *, batch_finished_at=None, clock=time.monotonic, wait_for_reply=wait):
         """Keep only an already held, affirmatively profiled control."""
         eligible = self.eligible(action, game.active_keys)
         game._release_keys(game.active_keys - eligible)
@@ -128,10 +132,11 @@ class ActionContinuity:
             if successor is None:
                 reason = "no_pending_inference"
                 return False
-            now = clock()
-            deadline = self.budget_end(now, requested_at, prediction)
-            previous = game.continuity_observation(self.settings.visual_feedback)
             pending = not successor.done()
+            deadline = self.budget_end(clock() if batch_finished_at is None else batch_finished_at,
+                                       requested_at, prediction)
+            previous = game.continuity_observation(self.settings.visual_feedback)
+            now = clock()
             reason = self.invalid_observation(now, observation if pending else previous, previous, require_motion=pending)
             if reason:
                 return False
@@ -143,9 +148,12 @@ class ActionContinuity:
                 if not focus or game.continuity_focus() != focus:
                     reason = "focus_changed"
                     return False
-                now = clock()
-                if started is not None or not successor.done():
+                if pending:
+                    if clock() >= deadline:
+                        reason = "extension_budget_elapsed"
+                        return False
                     current = game.continuity_observation(self.settings.visual_feedback)
+                    now = clock()
                     reason = self.invalid_observation(now, previous, current)
                     if reason:
                         return False
@@ -158,6 +166,7 @@ class ActionContinuity:
                             return False
                         motion_reference = current
                     previous = current
+                    now = clock()
                     if now >= deadline:
                         reason = "extension_budget_elapsed"
                         return False
@@ -166,6 +175,9 @@ class ActionContinuity:
                         reason = "inference_unavailable"
                         return False
                     _, next_action, next_record = successor.result()
+                    if next_record.get("reasoning_emitted"):
+                        reason = "successor_reasoned"
+                        return False
                     keep = eligible.intersection(next_action[0][1]) if next_action and "error" not in next_record else ()
                     game._release_keys(game.active_keys - set(keep))
                     reason = "successor" if keep else "successor_stopped_or_changed_intent"

@@ -99,7 +99,7 @@ class ActionTimer:
 
 class GeneralGameEnv(gym.Env):
     def __init__(self, obs_fps=5, action_fps=30, monitor_index=1,
-                 *, stop_event=None, process_name=None, capture_window=False):
+                 *, stop_event=None, process_name=None):
         super().__init__()
         if obs_fps <= 0 or action_fps < obs_fps:
             raise ValueError("Expected action_fps >= obs_fps > 0")
@@ -126,12 +126,7 @@ class GeneralGameEnv(gym.Env):
         self.game_hwnd = None
         self.game_pid = None
         self.process_name = process_name
-        self.capture_window = capture_window
         try:
-            if self.capture_window:
-                if not self.process_name:
-                    raise ValueError("Window capture requires a process name")
-                self._attach_game()
             self._init_capture()
         except BaseException:
             self.close()
@@ -155,8 +150,7 @@ class GeneralGameEnv(gym.Env):
 
     def _init_capture(self):
         from windows_capture import WindowsCapture, Frame, InternalCaptureControl
-        target = ({"window_hwnd": self.game_hwnd} if self.capture_window else {"monitor_index": self.monitor_index})
-        capture = WindowsCapture(cursor_capture=True, **target)
+        capture = WindowsCapture(cursor_capture=True, monitor_index=self.monitor_index)
 
         @capture.event
         def on_frame_arrived(frame: Frame, capture_control: InternalCaptureControl):
@@ -254,8 +248,7 @@ class GeneralGameEnv(gym.Env):
         self._check_stop()
         self._execute_no_op_action()
         if self.process_name:
-            if not self.capture_window:
-                self._attach_game()
+            self._attach_game()
             self.refocus_game_window()
         import win32gui
         import win32process
@@ -410,13 +403,14 @@ class GeneralGameEnv(gym.Env):
             signature = tuple(map(int, thumb.mean(axis=2).ravel()))
         return Observation(frame_id, captured, signature, frame.shape[:2])
 
-    def step(self, action, *, keep_inputs=None, on_slice=None):
+    def step(self, action, *, keep_inputs=None, on_slice=None, on_batch_complete=None):
         """Execute every slice of one batch, optionally keeping inputs held.
 
         No observation is captured here; the coordinator in run.py takes its
         own frames. Only the action worker owns input state while a batch is
-        executing. keep_inputs is called only after every slice succeeds; if
-        it is absent or returns False, all inputs are released here.
+        executing. on_batch_complete runs after the last slice, before any
+        handoff checks or waiting. The handoff callback handles focus checks
+        while it owns the inputs. If absent or false, all inputs are released.
         """
         retain_inputs = False
         try:
@@ -426,8 +420,11 @@ class GeneralGameEnv(gym.Env):
                 self._execute_one_step(slice_action)
                 if on_slice is not None:
                     on_slice(slice_action)
-            self._check_realtime_input()
-            if keep_inputs is not None:
+            if on_batch_complete is not None:
+                on_batch_complete()
+            if keep_inputs is None:
+                self._check_realtime_input()
+            else:
                 retain_inputs = bool(keep_inputs())
         finally:
             self._executing_realtime = False
