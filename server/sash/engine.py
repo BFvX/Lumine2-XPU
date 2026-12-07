@@ -53,6 +53,7 @@ from sash.kernels.decode_gemm_bk import (
     splitk_add_rms_norm_fp8,
 )
 from sash.kernels.kv_backend import make_kv_backend
+from sash.kernels.pinned_embed import PinnedBF16Embedding, embed_lookup_pinned_bf16
 from sash.kernels.tp2_p2p import (
     get_tp_ctx,
     get_tp_rank,
@@ -526,6 +527,12 @@ class _Checkpoint:
         self.shards.clear()
 
 
+def _embed(w, ids):
+    if isinstance(w.embed, PinnedBF16Embedding):
+        return embed_lookup_pinned_bf16(ids, w.embed)
+    return F.embedding(ids, w.embed)
+
+
 def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     tp_size = TP_SIZE if tp_size is None else int(tp_size)
     tp_rank = TP_RANK if tp_rank is None else int(tp_rank)
@@ -550,7 +557,16 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
     w        = W()
     w.tp_rank = tp_rank
     w.tp_size = tp_size
-    w.embed  = t("model.language_model.embed_tokens.weight")
+    if config.get_bool("PINNED_EMBED_OFFLOAD"):
+        try:
+            w.embed = PinnedBF16Embedding(sd["model.language_model.embed_tokens.weight"])
+            print(f"[sash] embed_tokens offloaded to zero-copy pinned host RAM "
+                  f"({w.embed.nbytes / 1e6:.1f} MB VRAM saved)", flush=True)
+        except Exception as exc:
+            print(f"[sash] pinned embed_tokens unavailable ({exc}); keeping on GPU", flush=True)
+            w.embed = t("model.language_model.embed_tokens.weight")
+    else:
+        w.embed = t("model.language_model.embed_tokens.weight")
     w.norm   = t("model.language_model.norm.weight")
     lm_key   = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
     lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE))
@@ -871,7 +887,7 @@ def _populate_mtp_prefill_chunk(ex, e_tail, x_tail, rc_tail, rs_tail, max_tokens
 
 def _prefill(input_ids, ex, req, pixel_values=None, grid_thw=None):
     T = input_ids.shape[1]
-    x = F.embedding(input_ids, ex.w.embed)
+    x = _embed(ex.w, input_ids)
     vis_override = getattr(ex, "_next_prefill_vision_embeds", None)
     skip_lm_head = bool(getattr(ex, "_next_prefill_skip_lm_head", False))
     p2p_vis_rows = int(getattr(ex, "_next_prefill_p2p_vis_rows", 0))
@@ -1219,7 +1235,7 @@ def _draft_sample(draft_logits, w):
 
 def _mtp_fc(hidden, cur_id, ex):
     w = ex.w
-    embed = F.embedding(cur_id, w.embed)
+    embed = _embed(w, cur_id)
     cat = torch.cat([gemma_rms_norm(embed,  w.mtp.pre_fc_norm_e),
                      gemma_rms_norm(hidden, w.mtp.pre_fc_norm_h)], dim=-1)
     return fp8w_bf16a_gemm(cat, w.mtp.fc_fp8, w.mtp.fc_s)
@@ -1892,7 +1908,7 @@ class GraphExecutor:
         for _ in range(3):
             self.cos.copy_(self.rope_cos[pos:pos+T])
             self.sin.copy_(self.rope_sin[pos:pos+T])
-            x = F.embedding(self.tok, w.embed)
+            x = _embed(w, self.tok)
             hidden = decode_trunk_forward(x, w, self, self.cos, self.sin)
             self.kv_seq += T   # external increment — not captured in graph
             _target_head(hidden, self)
@@ -1911,7 +1927,7 @@ class GraphExecutor:
         g1 = torch.cuda.CUDAGraph()
         self.capturing = True
         with torch.cuda.graph(g1):
-            x = F.embedding(self.tok, w.embed)
+            x = _embed(w, self.tok)
             hidden = decode_trunk_forward(x, w, self, self.cos, self.sin)
             out = _target_head(hidden, self)   # [1, T, VOCAB] (or half shard on rank 1)
         self.capturing = False
