@@ -50,13 +50,20 @@ class FrameSizeAndCropTests(unittest.TestCase):
         self.assertEqual(_decode_b64_jpeg_shape(inference.process_frame(frame_small)), (864, 480))
 
     def test_cli_parses_frame_size_and_no_crop_window(self):
-        args = parse_args(["--game", "cyberpunk_2077_en"])
-        self.assertEqual(args.frame_size, "1280x720")
-        self.assertFalse(args.no_crop_window)
+        from unittest.mock import patch
+        with patch.dict("os.environ", {}, clear=False) as env:
+            env.pop("LUMINE_FRAME_SIZE", None)
+            args = parse_args(["--game", "cyberpunk_2077_en"])
+            self.assertEqual(args.frame_size, "1280x720")
+            self.assertFalse(args.no_crop_window)
 
-        custom = parse_args(["--game", "cyberpunk_2077_en", "--frame-size", "960x540", "--no-crop-window"])
-        self.assertEqual(custom.frame_size, "960x540")
-        self.assertTrue(custom.no_crop_window)
+        with patch.dict("os.environ", {"LUMINE_FRAME_SIZE": "864x480"}):
+            from_env = parse_args(["--game", "cyberpunk_2077_en"])
+            self.assertEqual(from_env.frame_size, "864x480")
+
+            cli_wins = parse_args(["--game", "cyberpunk_2077_en", "--frame-size", "960x540", "--no-crop-window"])
+            self.assertEqual(cli_wins.frame_size, "960x540")
+            self.assertTrue(cli_wins.no_crop_window)
 
         with self.assertRaises(SystemExit):
             parse_args(["--game", "cyberpunk_2077_en", "--frame-size", "bad"])

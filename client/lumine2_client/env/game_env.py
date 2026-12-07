@@ -195,7 +195,14 @@ class GeneralGameEnv(gym.Env):
                 return frame
             left, top = win32gui.ClientToScreen(hwnd, (0, 0))
             right, bottom = left + cw, top + ch
-            mon_left, mon_top, _, _ = self._monitor_rect
+            mon_left, mon_top = self._monitor_rect[0], self._monitor_rect[1]
+            try:
+                import win32api
+                hmon = win32api.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+                mon_rect = win32api.GetMonitorInfo(hmon)["Monitor"]
+                mon_left, mon_top = mon_rect[0], mon_rect[1]
+            except Exception:
+                pass
             fh, fw = frame.shape[:2]
             x1 = max(0, min(fw, left - mon_left))
             y1 = max(0, min(fh, top - mon_top))

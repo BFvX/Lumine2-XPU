@@ -194,6 +194,16 @@ For comparisons across modes, use `action_slices_finished_monotonic` or `action_
       <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
     </tr>
     <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--frame-size</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Maximum model input resolution <code>WxH</code> (e.g. <code>960x540</code>) or <code>auto</code> (capped at <code>1920x1080</code>); smaller cropped windows are never upscaled. Overrides <code>LUMINE_FRAME_SIZE</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>1280x720</code></td>
+    </tr>
+    <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--no-crop-window</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">Capture the full monitor instead of cropping to the focused game window client area</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Off</td>
+    </tr>
+    <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--execution-data-path</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">JSONL log path</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>execution_<wbr>data/<wbr>general_<wbr>game_<wbr>async_<wbr>&lt;timestamp&gt;.jsonl</code></td>

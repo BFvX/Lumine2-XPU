@@ -2,11 +2,13 @@
 
 import argparse
 from datetime import datetime
+import os
 from pathlib import Path
 
 from lumine2_client.config import CONFIG_PATH, apply_config
 from lumine2_client.env.stop_hotkey import StopController
 from lumine2_client.model.action_protocol import ACTION_FPS, OBS_FPS
+from lumine2_client.model.frame_size import DEFAULT_FRAME_SIZE, parse_frame_size
 from lumine2_client.model.interruptible import InterruptibleModel
 from lumine2_client.paths import PROMPT_ROOT
 
@@ -25,8 +27,8 @@ def parse_args(argv=None):
                         help="Seconds before focusing/controlling the game (default: %(default)s)")
     parser.add_argument("--monitor-index", type=int, default=1)
     parser.add_argument("--max-steps", type=int, default=0, help="0 runs until Ctrl+F12")
-    parser.add_argument("--frame-size", default="1280x720",
-                        help="Model input resolution WxH (e.g. 1280x720, 960x540, 864x480, 640x360, or auto; capped at 1920x1080)")
+    parser.add_argument("--frame-size", default=None,
+                        help="Max model input resolution WxH (e.g. 1280x720, 960x540, 864x480, 640x360, or auto; capped at 1920x1080; overrides LUMINE_FRAME_SIZE, default: 1280x720)")
     parser.add_argument("--no-crop-window", action="store_true",
                         help="Capture the full monitor instead of cropping to the focused game window")
     parser.add_argument("--execution-data-path", type=Path)
@@ -52,7 +54,7 @@ def parse_args(argv=None):
         parser.error("--start-delay must be finite and >= 0")
     if args.monitor_index < 1 or args.max_steps < 0:
         parser.error("--monitor-index must be >= 1 and --max-steps must be >= 0")
-    from lumine2_client.model.inference import parse_frame_size
+    args.frame_size = args.frame_size or os.environ.get("LUMINE_FRAME_SIZE") or DEFAULT_FRAME_SIZE
     try:
         parse_frame_size(args.frame_size)
     except ValueError as exc:
