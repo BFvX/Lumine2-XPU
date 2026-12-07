@@ -193,6 +193,10 @@ SETTINGS: tuple[Setting, ...] = (
     _s("GDN_PREFILL_GVA", "bool", "1", HARDWARE,
        "Grouped-value GDN prefill preprocessing.",
        "在 GatedDeltaNet（GDN）预填充阶段启用按 value 分组的预处理。", advanced=True),
+    _s("PINNED_EMBED_OFFLOAD", "bool", "0", HARDWARE,
+       "Keep embed_tokens in zero-copy pinned host RAM (via cudaHostGetDevicePointer) to save ~2 GB VRAM; CUDA-graph compatible.",
+       "将 embed_tokens 驻留在零拷贝锁页主机内存中（通过 cudaHostGetDevicePointer），可节省约 2 GB 显存且兼容 CUDA Graph。",
+       advanced=True),
     # ── tensor parallelism ───────────────────────────────────────────────────
     _s("TP_SIZE", "int", "1", PARALLEL, "1 or 2 GPUs.", "使用 1 张或 2 张 GPU。"),
     _s("TP2_ALLOW_ANY_PAIR", "bool", "0", PARALLEL,
