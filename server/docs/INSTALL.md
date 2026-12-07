@@ -186,6 +186,15 @@ On Windows 10/11 (`x64`), you can install and run Server directly in **PowerShel
 - **RTX 50-series (SM120):** Uses `sm120_fmha` FP8 TMA prefill + `portable` ViT/MTP/conv1d.
 - **RTX 40-series (SM89, e.g. RTX 4090 / 4080):** Uses `fused_prefill_attn_fp8_paged` (native SM89 FP8 Tensor Core paged prefill) + `portable` ViT/MTP/conv1d.
 
+With `uv` installed, run these commands from `server/` in PowerShell. Replace `<path-to-model>` with your checkpoint directory.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -ModelPath "<path-to-model>"
+powershell -ExecutionPolicy Bypass -File .\start.ps1 -ServerHost 127.0.0.1 --idle-reset-secs 3600
+```
+
+The installer creates `.venv-windows`, runs the GPU smoke test, and saves the model path on success. Override it with `-ModelPath` or `MODEL_PATH`. The example listens on localhost. For a trusted LAN, omit `-ServerHost` to use the default `0.0.0.0:8000`. For manual installation, follow the steps below.
+
 **1. Create a Python 3.13 environment and install dependencies** (run in PowerShell from `server/`):
 
 ```powershell
