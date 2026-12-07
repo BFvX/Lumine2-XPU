@@ -4,6 +4,7 @@ import base64
 import copy
 from http.client import IncompleteRead
 import json
+import os
 import time
 
 import cv2
@@ -111,12 +112,37 @@ def infer_action(model_client, frame, instruction, system_message,
     return thought, action, record
 
 
+from lumine2_client.model.frame_size import MAX_FRAME_HEIGHT, MAX_FRAME_WIDTH, parse_frame_size
+
+_TARGET_FRAME_SIZE = (1280, 720)
+
+
+def set_target_frame_size(spec):
+    global _TARGET_FRAME_SIZE
+    _TARGET_FRAME_SIZE = parse_frame_size(spec)
+    return _TARGET_FRAME_SIZE
+
+
+if os.environ.get("LUMINE_FRAME_SIZE"):
+    _TARGET_FRAME_SIZE = parse_frame_size(os.environ["LUMINE_FRAME_SIZE"])
+
+
 def process_frame(frame):
     if frame is None:
         return None
     if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8:
         frame = np.asarray(np.clip(frame, 0, 255), dtype=np.uint8)
-    resized = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_LINEAR)
+    h, w = frame.shape[:2]
+    max_w, max_h = _TARGET_FRAME_SIZE if _TARGET_FRAME_SIZE is not None else (MAX_FRAME_WIDTH, MAX_FRAME_HEIGHT)
+    # Downscale larger captures to fit within the target budget, but never
+    # upscale smaller cropped windows so smaller windows run faster automatically.
+    scale = min(1.0, max_w / max(w, 1), max_h / max(h, 1))
+    if scale < 1.0:
+        tw = max(32, int(round(w * scale)))
+        th = max(32, int(round(h * scale)))
+        resized = cv2.resize(frame, (tw, th), interpolation=cv2.INTER_LINEAR)
+    else:
+        resized = frame
     ok, encoded = cv2.imencode(".jpg", resized)
     if not ok:
         raise RuntimeError("Failed to JPEG-encode captured frame")
