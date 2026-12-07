@@ -141,7 +141,7 @@ client/
 └── run.py            Python 命令行入口
 ```
 
-依赖方向为 `run` → `cli` → `config` / `model` / `env`；`lumine2_client/model/action_protocol.py` 被 `run`、`cli`、`config`、`model` 共用；`env` 不依赖其他模块，由 `env/__init__.py` 选择 Windows 或 Linux 后端。
+依赖方向为 `run` → `cli` → `config` / `model` / `env`；`lumine2_client/model/action_protocol.py` 被 `run`、`cli`、`config`、`model` 共用，并定义与提示词一致的 `OBS_FPS`、`ACTION_FPS` 和 `NUM_CHUNK` 时序常量；`env` 不依赖其他模块，由 `env/__init__.py` 选择 Windows 或 Linux 后端。`game_env.py` 包含高精度的 `ActionTimer`。
 
 修改包结构或命令行入口后，请重新执行 `python -m pip install -e .`。
 
