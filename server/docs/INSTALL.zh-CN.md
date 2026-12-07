@@ -186,6 +186,15 @@ python -m sash.check_install --smoke
 - **RTX 50 系（SM120）**：使用 `sm120_fmha` FP8 TMA 预填充 + `portable` ViT/MTP/conv1d。
 - **RTX 40 系（SM89，如 RTX 4090 / 4080）**：自动使用 `fused_prefill_attn_fp8_paged`（SM89 原生 FP8 Tensor Core 分页预填充）+ `portable` ViT/MTP/conv1d。
 
+已安装 `uv` 时，在 `server/` 目录下打开 PowerShell，运行以下命令，将 `<path-to-model>` 替换为模型权重目录。
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\install.ps1 -ModelPath "<path-to-model>"
+powershell -ExecutionPolicy Bypass -File .\start.ps1 -ServerHost 127.0.0.1 --idle-reset-secs 3600
+```
+
+安装脚本创建 `.venv-windows`，并在 GPU 自检成功后保存模型路径。启动时可用 `-ModelPath` 或 `MODEL_PATH` 覆盖。示例只监听本机。在可信局域网中，省略 `-ServerHost` 即可使用默认的 `0.0.0.0:8000`。如需手动安装，请按以下步骤操作。
+
 **1. 创建 Python 3.13 环境并安装依赖**（在 `server/` 目录的 PowerShell 中执行）：
 
 ```powershell
