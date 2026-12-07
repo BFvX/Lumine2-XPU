@@ -66,6 +66,8 @@ When `MODEL_API_KEY` is set, the client sends a bearer credential on health, res
   </tbody>
 </table>
 
+On Linux, `POINTER_CONFINE=0` disables keeping the virtual pointer inside the selected game window.
+
 The service configures temperature and top-p. It must expose the selected chat endpoint and its companion `/health` and `/reset` routes, with context and reasoning settings reported by `/health`. [Lumine API](../../server/docs/API.md)
 
 <a id="games"></a>
@@ -111,7 +113,7 @@ The configuration file is required. It defaults to `config.json` in `client/`; u
 
 Precedence is **CLI arguments** (`--instruction`, `--process-name`) **> per-game settings > top-level settings**. The `games` object is optional. Its keys must exactly match prompt filenames in `prompts/games/` without `.txt`, including the `_cn` / `_en` suffix; the English version is a separate game entry. Unmatched names produce a warning, and the game uses the top-level defaults.
 
-`process_name` is the executable name shown in Task Manager's Details tab. It can differ between releases: the Chinese Genshin Impact client uses `YuanShen.exe`, while the international client uses `GenshinImpact.exe`. If a process name is configured, the game must already be running; otherwise startup fails because no matching window is found.
+`process_name` is the executable name shown in Task Manager's Details tab. It can differ between releases: the Chinese Genshin Impact client uses `YuanShen.exe`, while the international client uses `GenshinImpact.exe`. If a process name is configured, the game must already be running; otherwise startup fails because no matching window is found. On Linux, a Proton/Wine game keeps the same Windows executable name, and a native game uses the name of its binary; see the [Linux notes](INSTALL.md#linux).
 
 ```json
 {
@@ -200,12 +202,12 @@ For comparisons across modes, use `action_slices_finished_monotonic` or `action_
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--no-crop-window</code></td>
-      <td valign="top" style="overflow-wrap: anywhere;">Capture the full monitor instead of cropping to the focused game window client area</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Capture the full monitor instead of cropping to the focused game window client area. Windows only; Linux always captures the full monitor</td>
       <td valign="top" style="overflow-wrap: anywhere;">Off</td>
     </tr>
     <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--user-mouse-pause-ms</code></td>
-      <td valign="top" style="overflow-wrap: anywhere;">Opt-in: pause agent for N ms after physical user mouse input (ignores injected <code>SendInput</code>); <code>0</code> disables, try <code>750</code> when enabling</td>
+      <td valign="top" style="overflow-wrap: anywhere;">Opt-in: pause agent for N ms after physical user mouse input (ignores injected <code>SendInput</code>); <code>0</code> disables, try <code>750</code> when enabling. Windows only</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
     </tr>
     <tr>
@@ -221,7 +223,7 @@ For comparisons across modes, use `action_slices_finished_monotonic` or `action_
   </tbody>
 </table>
 
-Capture covers an entire display, not a single window. With multiple displays, use `--monitor-index` to select the one containing the game. Windows determines the numbering; display 1 is usually the primary display.
+Capture covers an entire display, not a single window. With multiple displays, use `--monitor-index` to select the one containing the game. Windows determines the numbering; display 1 is usually the primary display. On Linux, a Wayland session lets you pick the display in its screen-sharing dialog and ignores `--monitor-index`; an X11 session numbers the primary display 1.
 
 <a id="modes"></a>
 
