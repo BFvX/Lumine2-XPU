@@ -99,10 +99,11 @@ class ActionTimer:
 
 class GeneralGameEnv(gym.Env):
     def __init__(self, obs_fps=5, action_fps=30, monitor_index=1,
-                 *, stop_event=None, process_name=None):
+                 *, stop_event=None, process_name=None, crop_to_window=True):
         super().__init__()
         if obs_fps <= 0 or action_fps < obs_fps:
             raise ValueError("Expected action_fps >= obs_fps > 0")
+        self._enable_dpi_awareness()
         self.obs_fps = obs_fps
         self.action_fps = action_fps
         self.action_duration = 1 / action_fps
@@ -111,6 +112,9 @@ class GeneralGameEnv(gym.Env):
         self._focus_wait_seconds = 0.0
         self._action_timer = None
         self.monitor_index = monitor_index
+        self.crop_to_window = crop_to_window
+        self._monitor_rect = self._get_monitor_rect(monitor_index)
+        self._last_crop_size = None
         self.observation_space = spaces.Box(low=0, high=255, shape=(1080, 1920, 3), dtype=np.uint8)
         self.active_keys = set()
         self.frame_buffer = None
@@ -148,9 +152,74 @@ class GeneralGameEnv(gym.Env):
         if stopped:
             raise KeyboardInterrupt
 
+    @staticmethod
+    def _enable_dpi_awareness():
+        if sys.platform != "win32":
+            return
+        try:
+            # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = -4
+            ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)
+            except Exception:
+                pass
+
+    @staticmethod
+    def _get_monitor_rect(monitor_index):
+        if sys.platform != "win32":
+            return (0, 0, 0, 0)
+        try:
+            import win32api
+            monitors = win32api.EnumDisplayMonitors()
+            if 1 <= monitor_index <= len(monitors):
+                info = win32api.GetMonitorInfo(monitors[monitor_index - 1][0])
+                return tuple(info["Monitor"])
+        except Exception:
+            pass
+        return (0, 0, 0, 0)
+
+    def _crop_frame_to_window(self, frame):
+        if not self.crop_to_window or sys.platform != "win32":
+            return frame
+        try:
+            import win32gui
+            hwnd = (self.game_hwnd
+                    if (self.game_hwnd and win32gui.IsWindow(self.game_hwnd))
+                    else win32gui.GetForegroundWindow())
+            if not hwnd or not win32gui.IsWindow(hwnd) or win32gui.IsIconic(hwnd):
+                return frame
+            # Use client area (excludes title bar & window borders) in physical screen coords.
+            _, _, cw, ch = win32gui.GetClientRect(hwnd)
+            if cw < 64 or ch < 64:
+                return frame
+            left, top = win32gui.ClientToScreen(hwnd, (0, 0))
+            right, bottom = left + cw, top + ch
+            mon_left, mon_top, _, _ = self._monitor_rect
+            fh, fw = frame.shape[:2]
+            x1 = max(0, min(fw, left - mon_left))
+            y1 = max(0, min(fh, top - mon_top))
+            x2 = max(0, min(fw, right - mon_left))
+            y2 = max(0, min(fh, bottom - mon_top))
+            if (x2 - x1) < 64 or (y2 - y1) < 64:
+                return frame
+            size = (x2 - x1, y2 - y1)
+            if size != self._last_crop_size:
+                self._last_crop_size = size
+                print(f"Capture window crop updated: {size[0]}x{size[1]} "
+                      f"(offset {x1},{y1} on {fw}x{fh} monitor)", flush=True)
+            if x1 == 0 and y1 == 0 and x2 == fw and y2 == fh:
+                return frame
+            return frame[y1:y2, x1:x2].copy()
+        except Exception:
+            return frame
+
     def _init_capture(self):
         from windows_capture import WindowsCapture, Frame, InternalCaptureControl
-        capture = WindowsCapture(cursor_capture=True, monitor_index=self.monitor_index)
+        try:
+            capture = WindowsCapture(cursor_capture=True, draw_border=False, monitor_index=self.monitor_index)
+        except Exception:
+            capture = WindowsCapture(cursor_capture=True, monitor_index=self.monitor_index)
 
         @capture.event
         def on_frame_arrived(frame: Frame, capture_control: InternalCaptureControl):
@@ -208,7 +277,7 @@ class GeneralGameEnv(gym.Env):
                     if check_age and age > self.max_frame_age_seconds:
                         stale_age = age
                     else:
-                        return self.frame_buffer.copy(), {
+                        return self._crop_frame_to_window(self.frame_buffer.copy()), {
                             "observation_captured_at_unix": self.frame_captured_at_unix,
                             "observation_frame_id": self.frame_num,
                             "observation_age_ms": age * 1000,

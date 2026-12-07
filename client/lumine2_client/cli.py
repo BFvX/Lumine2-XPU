@@ -25,6 +25,10 @@ def parse_args(argv=None):
                         help="Seconds before focusing/controlling the game (default: %(default)s)")
     parser.add_argument("--monitor-index", type=int, default=1)
     parser.add_argument("--max-steps", type=int, default=0, help="0 runs until Ctrl+F12")
+    parser.add_argument("--frame-size", default="1280x720",
+                        help="Model input resolution WxH (e.g. 1280x720, 960x540, 864x480, 640x360, or auto; capped at 1920x1080)")
+    parser.add_argument("--no-crop-window", action="store_true",
+                        help="Capture the full monitor instead of cropping to the focused game window")
     parser.add_argument("--execution-data-path", type=Path)
     parser.add_argument("--config", type=Path,
                         help=f"JSON config file (default: {CONFIG_PATH.name} in the client directory)")
@@ -48,6 +52,11 @@ def parse_args(argv=None):
         parser.error("--start-delay must be finite and >= 0")
     if args.monitor_index < 1 or args.max_steps < 0:
         parser.error("--monitor-index must be >= 1 and --max-steps must be >= 0")
+    from lumine2_client.model.inference import parse_frame_size
+    try:
+        parse_frame_size(args.frame_size)
+    except ValueError as exc:
+        parser.error(f"--frame-size: {exc}")
     return args
 
 
@@ -126,6 +135,10 @@ def run_evaluation(run_loop, argv=None):
     print(f"Keys released at batch handoff: {', '.join(sorted(args.handoff_release_keys)) or '(none)'}", flush=True)
     from lumine2_client.env.game_env import GeneralGameEnv
     from lumine2_client.model.client import make_model_client
+    from lumine2_client.model.inference import set_target_frame_size
+    resolved_size = set_target_frame_size(args.frame_size)
+    size_label = f"{resolved_size[0]}x{resolved_size[1]}" if resolved_size else "auto (capped at 1920x1080)"
+    print(f"Capture: {'full monitor' if args.no_crop_window else 'game window crop'} -> model input {size_label}", flush=True)
     save_path = args.execution_data_path or Path(
         f"execution_data/general_game_async_{datetime.now():%Y%m%d_%H%M%S_%f}.jsonl"
     )
@@ -148,7 +161,8 @@ def run_evaluation(run_loop, argv=None):
             stop.wait(args.start_delay)
             game = GeneralGameEnv(obs_fps=OBS_FPS, action_fps=ACTION_FPS,
                                   monitor_index=args.monitor_index, stop_event=stop.event,
-                                  process_name=args.process_name)
+                                  process_name=args.process_name,
+                                  crop_to_window=not args.no_crop_window)
             try:
                 with save_path.open("a", encoding="utf-8") as fout:
                     run_loop(game, model, args, fout, system_prompt=system_prompt)

@@ -4,6 +4,7 @@ import base64
 import copy
 from http.client import IncompleteRead
 import json
+import os
 import time
 
 import cv2
@@ -111,12 +112,55 @@ def infer_action(model_client, frame, instruction, system_message,
     return thought, action, record
 
 
+MAX_FRAME_WIDTH = 1920
+MAX_FRAME_HEIGHT = 1080
+_TARGET_FRAME_SIZE = (1280, 720)
+
+
+def parse_frame_size(spec):
+    """Parse 'WxH' (e.g. '1280x720', '960x540') or 'auto', clamped to 1920x1080 max."""
+    if not spec:
+        return (1280, 720)
+    raw = str(spec).strip().lower()
+    if raw == "auto":
+        return None
+    if "x" not in raw:
+        raise ValueError(f"Invalid frame size {spec!r}; expected WxH (e.g. 1280x720) or 'auto'")
+    w_str, h_str = raw.split("x", 1)
+    w, h = int(w_str), int(h_str)
+    if w < 160 or h < 90:
+        raise ValueError(f"Frame size {w}x{h} is too small (minimum 160x90)")
+    return (min(w, MAX_FRAME_WIDTH), min(h, MAX_FRAME_HEIGHT))
+
+
+def set_target_frame_size(spec):
+    global _TARGET_FRAME_SIZE
+    _TARGET_FRAME_SIZE = parse_frame_size(spec)
+    return _TARGET_FRAME_SIZE
+
+
+if os.environ.get("LUMINE_FRAME_SIZE"):
+    _TARGET_FRAME_SIZE = parse_frame_size(os.environ["LUMINE_FRAME_SIZE"])
+
+
 def process_frame(frame):
     if frame is None:
         return None
     if not isinstance(frame, np.ndarray) or frame.dtype != np.uint8:
         frame = np.asarray(np.clip(frame, 0, 255), dtype=np.uint8)
-    resized = cv2.resize(frame, (1280, 720), interpolation=cv2.INTER_LINEAR)
+    h, w = frame.shape[:2]
+    if _TARGET_FRAME_SIZE is not None:
+        tw, th = _TARGET_FRAME_SIZE
+        resized = frame if (w == tw and h == th) else cv2.resize(frame, (tw, th), interpolation=cv2.INTER_LINEAR)
+    else:
+        # Auto mode: preserve aspect ratio and self-limit at 1080p max.
+        scale = min(1.0, MAX_FRAME_WIDTH / max(w, 1), MAX_FRAME_HEIGHT / max(h, 1))
+        if scale < 1.0:
+            tw = max(32, int(round(w * scale)))
+            th = max(32, int(round(h * scale)))
+            resized = cv2.resize(frame, (tw, th), interpolation=cv2.INTER_LINEAR)
+        else:
+            resized = frame
     ok, encoded = cv2.imencode(".jpg", resized)
     if not ok:
         raise RuntimeError("Failed to JPEG-encode captured frame")
