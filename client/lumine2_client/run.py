@@ -207,15 +207,9 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
                         print(f"[Paused: user mouse takeover ({pause_ms}ms idle wait)] "
                               "Releasing inputs until clear...", flush=True)
                     if executing is not None:
-                        try:
-                            executing.result(timeout=0.3)
-                        except Exception:
-                            pass
+                        wait((executing,), timeout=0.3)
                         if executing.done():
-                            try:
-                                collect_action()
-                            except Exception:
-                                pass
+                            collect_action()
                             executing = None
                             active_record = None
                     if executing is None:

@@ -46,6 +46,8 @@ class UserMouseGuard:
         self._ready = threading.Event()
         self._hook = None
         self._hook_proc = None
+        self._user32 = None
+        self._kernel32 = None
 
     def is_paused(self) -> bool:
         if self.pause_seconds <= 0:
@@ -71,8 +73,10 @@ class UserMouseGuard:
         if self.pause_seconds <= 0 or sys.platform != "win32":
             return self
 
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        user32 = ctypes.WinDLL("user32")
+        kernel32 = ctypes.WinDLL("kernel32")
+        self._user32 = user32
+        self._kernel32 = kernel32
 
         LRESULT = ctypes.c_ssize_t
         HOOKPROC = ctypes.WINFUNCTYPE(LRESULT, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)
@@ -120,9 +124,9 @@ class UserMouseGuard:
         return self
 
     def __exit__(self, *_: object) -> None:
-        if sys.platform == "win32" and self._thread_id is not None:
+        if sys.platform == "win32" and self._thread_id is not None and self._user32 is not None:
             try:
-                ctypes.windll.user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
+                self._user32.PostThreadMessageW(self._thread_id, WM_QUIT, 0, 0)
             except Exception:
                 pass
         if self._thread is not None:

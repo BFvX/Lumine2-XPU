@@ -25,8 +25,8 @@ def parse_args(argv=None):
                         help="Seconds before focusing/controlling the game (default: %(default)s)")
     parser.add_argument("--monitor-index", type=int, default=1)
     parser.add_argument("--max-steps", type=int, default=0, help="0 runs until Ctrl+F12")
-    parser.add_argument("--user-mouse-pause-ms", type=float, default=750.0,
-                        help="Pause agent for N ms after physical user mouse input (0 disables; default: %(default)s)")
+    parser.add_argument("--user-mouse-pause-ms", type=float, default=0.0,
+                        help="Pause agent for N ms after physical user mouse input (0 disables; try 750 when enabling; default: %(default)s)")
     parser.add_argument("--execution-data-path", type=Path)
     parser.add_argument("--config", type=Path,
                         help=f"JSON config file (default: {CONFIG_PATH.name} in the client directory)")
