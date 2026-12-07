@@ -73,6 +73,7 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
     def run_script(self, name, *args, **env):
         return subprocess.run(['bash', str(self.server / name), *args],
                               env={**self.env, **env}, cwd=self.root,
+                              stdin=subprocess.DEVNULL,
                               text=True, capture_output=True)
 
     def install(self, *args, **env):
