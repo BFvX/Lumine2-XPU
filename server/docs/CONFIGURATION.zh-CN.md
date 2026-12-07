@@ -571,6 +571,12 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">1</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">在 GatedDeltaNet（GDN）预填充阶段启用按 value 分组的预处理。 <em>（高级）</em></td>
     </tr>
+    <tr>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">PINNED_<wbr>EMBED_<wbr>OFFLOAD</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">bool</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">0</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">将 embed_<wbr>tokens 驻留在零拷贝锁页主机内存中（通过 cudaHostGetDevicePointer），可节省约 2 GB 显存且兼容 CUDA Graph。 <em>（高级）</em></td>
+    </tr>
   </tbody>
 </table>
 

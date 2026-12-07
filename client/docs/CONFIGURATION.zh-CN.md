@@ -204,6 +204,11 @@
       <td valign="top" style="overflow-wrap: anywhere;">关闭</td>
     </tr>
     <tr>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>--user-mouse-pause-ms</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;">可选：检测到用户物理移动/点击鼠标后暂停代理 N 毫秒（忽略程序注入的 <code>SendInput</code>）；<code>0</code> 表示禁用，启用时推荐 <code>750</code></td>
+      <td valign="top" style="overflow-wrap: anywhere;"><code>0</code></td>
+    </tr>
+    <tr>
       <td valign="top" style="overflow-wrap: anywhere;"><code>--execution-data-path</code></td>
       <td valign="top" style="overflow-wrap: anywhere;">JSONL 日志路径</td>
       <td valign="top" style="overflow-wrap: anywhere;"><code>execution_<wbr>data/<wbr>general_<wbr>game_<wbr>async_<wbr>&lt;时间&gt;.jsonl</code></td>

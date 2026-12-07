@@ -31,6 +31,8 @@ def parse_args(argv=None):
                         help="Max model input resolution WxH (e.g. 1280x720, 960x540, 864x480, 640x360, or auto; capped at 1920x1080; overrides LUMINE_FRAME_SIZE, default: 1280x720)")
     parser.add_argument("--no-crop-window", action="store_true",
                         help="Capture the full monitor instead of cropping to the focused game window")
+    parser.add_argument("--user-mouse-pause-ms", type=float, default=0.0,
+                        help="Pause agent for N ms after physical user mouse input (0 disables; try 750 when enabling; default: %(default)s)")
     parser.add_argument("--execution-data-path", type=Path)
     parser.add_argument("--config", type=Path,
                         help=f"JSON config file (default: {CONFIG_PATH.name} in the client directory)")
@@ -52,6 +54,8 @@ def parse_args(argv=None):
         parser.error("--instruction must not be empty")
     if not 0 <= args.start_delay < float("inf"):
         parser.error("--start-delay must be finite and >= 0")
+    if not 0 <= args.user_mouse_pause_ms < float("inf"):
+        parser.error("--user-mouse-pause-ms must be finite and >= 0")
     if args.monitor_index < 1 or args.max_steps < 0:
         parser.error("--monitor-index must be >= 1 and --max-steps must be >= 0")
     args.frame_size = args.frame_size or os.environ.get("LUMINE_FRAME_SIZE") or DEFAULT_FRAME_SIZE
