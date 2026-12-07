@@ -313,6 +313,39 @@ class CaptureTests(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             capture.wait_for_first_frame()
 
+    def test_a_stop_that_races_the_reader_exit_is_an_interrupt(self):
+        class LateStop:
+            """Unset at the first check, set once the reader has ended."""
+
+            def __init__(self):
+                self.checks = 0
+
+            def is_set(self):
+                self.checks += 1
+                return self.checks > 1
+
+        reader = threading.Thread(target=lambda: None)
+        reader.start()
+        reader.join()
+        capture = linux_capture.Capture(
+            lambda fd: [], 4, 2, store_frame=self.sink.store, capture_failed=self.sink.fail,
+            capture_closed=self.sink.closed.set, stop_event=LateStop())
+        capture._thread = reader  # ended by the stop, without a failure
+        with self.assertRaises(KeyboardInterrupt):
+            capture.wait_for_first_frame()
+
+    def test_a_reader_that_ends_without_a_failure_is_reported_plainly(self):
+        reader = threading.Thread(target=lambda: None)
+        reader.start()
+        reader.join()
+        capture = linux_capture.Capture(
+            lambda fd: [], 4, 2, store_frame=self.sink.store, capture_failed=self.sink.fail,
+            capture_closed=self.sink.closed.set, stop_event=self.stop_event)
+        capture._thread = reader
+        with self.assertRaisesRegex(RuntimeError, "stopped before its first frame") as raised:
+            capture.wait_for_first_frame()
+        self.assertNotIn("None", str(raised.exception))
+
     def test_wayland_capture_uses_the_portal_stream_and_closes_it(self):
         read_fd, write_fd = os.pipe()
         self.addCleanup(os.close, write_fd)
@@ -971,6 +1004,7 @@ class X11Tests(unittest.TestCase):
         with patch.dict(os.environ):
             for name in ("WAYLAND_DISPLAY", "XDG_SESSION_TYPE"):
                 os.environ.pop(name, None)
+            os.environ["LC_ALL"] = "C"  # untranslated "no element" below
             try:
                 control = linux_capture.start_capture(
                     1, store_frame=store, capture_failed=errors.append,

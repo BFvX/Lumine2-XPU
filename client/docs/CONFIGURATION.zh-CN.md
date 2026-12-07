@@ -66,6 +66,8 @@
   </tbody>
 </table>
 
+在 Linux 上，设置 `POINTER_CONFINE=0` 可停止把虚拟指针限制在所选游戏窗口内。
+
 采样参数（temperature、top-p）由服务端配置。服务需要提供所选推理地址及对应的 `/health`、`/reset`，并在 `/health` 中返回上下文与思考配置。[Lumine API](../../server/docs/API.zh-CN.md)
 
 <a id="games"></a>

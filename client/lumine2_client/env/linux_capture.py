@@ -185,6 +185,12 @@ class Capture:
             if self._stop_event.is_set():
                 raise KeyboardInterrupt
             if not self._thread.is_alive():
+                # A stop between the check above and the reader's exit ends the
+                # pipeline too; that is an interrupt, not a failure to start.
+                if self._stop_event.is_set():
+                    raise KeyboardInterrupt
+                if self.failure is None:
+                    raise RuntimeError("Screen capture stopped before its first frame")
                 raise RuntimeError(f"Screen capture could not start: {self.failure}. {SETUP_HELP}")
             if time.monotonic() >= deadline:
                 print("Screen capture has not delivered a frame yet; still waiting.", flush=True)
