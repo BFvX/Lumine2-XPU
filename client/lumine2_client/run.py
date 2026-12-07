@@ -103,10 +103,12 @@ def _execute_batch(game, action, timing, release_keys, next_response=None, *, co
 
 def run_loop(game, model_client, args, fout, *, system_prompt):
     from lumine2_client.env.action_continuity import ActionContinuity, ContinuitySettings, LatencyEstimate
+    from lumine2_client.env.mouse_guard import UserMouseGuard
     from lumine2_client.model.action_protocol import parse_output
     from lumine2_client.model.inference import infer_action, error_details, process_frame, cancelled_record
 
     instruction = args.instruction
+    user_mouse_pause_secs = max(0.0, float(getattr(args, "user_mouse_pause_ms", 0.0)) / 1000.0)
     settings = getattr(args, "action_continuity", ContinuitySettings())
     continuity = ActionContinuity(settings, args.action_profile) if settings.mode == "adaptive" else None
     latency = LatencyEstimate() if continuity is not None else None
@@ -192,105 +194,142 @@ def run_loop(game, model_client, args, fout, *, system_prompt):
     try:
         model_client.reset()
         game.reset()
-        pending = submit_observation()
-        while True:
-            game._check_stop()
-            logger.check()
-            if executing is not None and executing.done():
-                collect_action()
-                executing = None
-                active_record = None
-
-            if pending is not None and pending.done():
-                _, action, record = collect_response(pending)
-                pending = None
-                # A failed request must not insert a timed six-frame empty action.
-                if "error" not in record and action:
-                    invalid_actions = 0
-                    retry.reset()
-                    record["action_status"] = "queued"
-                    queued = (action, record)
-                else:
-                    invalid_output = ("error" not in record or
-                                      (record.get("error_phase") == "parse"
-                                       and record.get("retryable", False)))
-                    # Retry recoverable failures until stopped or the request
-                    # limit is reached; permanent errors still fail fast.
-                    if not record.get("retryable", True):
-                        raise RuntimeError(f"Inference stopped for a non-retryable error: "
-                                           f"{record.get('error', 'Model returned no action frames')}")
-                    if invalid_output:
-                        invalid_actions += 1
-                        record["consecutive_invalid_actions"] = invalid_actions
-                        if invalid_actions >= INVALID_ACTION_RESET_THRESHOLD:
-                            recovery_record = record
-                            record.update(context_recovery_status="pending",
-                                          context_recovery_attempts=[])
-                    record["retry_delay_seconds"] = retry.defer()
-                    failure_kind = "invalid model action" if invalid_output else "inference request failed"
-                    print(f"Observation {record['observation_index']}: {failure_kind}; "
-                          f"discarding and retrying in {retry.delay:g}s: "
-                          f"{record.get('error', 'Model returned no action frames')}", flush=True)
-
-            if pending is None and executing is None:
-                # An early reply waits for the current batch to finish. A late
-                # reply ends the idle wait immediately. In both cases sample
-                # NOW, before dispatching the returned action, not at reply
-                # arrival or batch completion if the other is still pending.
-                if (args.max_steps == 0 or requests < args.max_steps) and retry.remaining() == 0:
-                    if recovery_record is not None:
-                        # Both workers are idle; no request or action can race
-                        # the server reset. Capture a new frame only afterwards.
-                        game._execute_no_op_action()
-                        attempt = {"started_at_unix": time.time()}
-                        recovery_record["context_recovery_attempts"].append(attempt)
-                        print("Repeated invalid actions; clearing model history and KV cache.", flush=True)
-                        try:
-                            model_client.reset_context()
-                        except Exception as exc:
-                            details = error_details(exc, "request")
-                            attempt.update(error=str(exc), **details)
-                            recovery_record["context_recovery_status"] = (
-                                "retrying" if details["retryable"] else "failed")
-                            if not details["retryable"]:
-                                raise
-                            retry.defer()
-                            print(f"Model context reset failed; retrying in {retry.delay:g}s: {exc}", flush=True)
-                        else:
-                            recovery_record["context_recovery_status"] = "completed"
-                            recovery_record = None
-                            invalid_actions = 0
-                            instruction = args.instruction
-                            retry.reset()
-                            print("Model context reset; capturing a new frame and continuing.", flush=True)
-                        finally:
-                            attempt["finished_at_unix"] = time.time()
-                    if recovery_record is None:
-                        pending = submit_observation()
-
-            if executing is None and queued is not None:
-                action, active_record = queued
-                queued = None
+        with UserMouseGuard(pause_seconds=user_mouse_pause_secs) as mouse_guard:
+            mouse_paused = False
+            pending = submit_observation()
+            while True:
                 game._check_stop()
-                active_timing = {}
-                handoff = {} if latency is None else dict(continuity=continuity, next_requested_at=requested_at,
-                                                         predicted_latency=latency.seconds)
-                executing = action_executor.submit(_execute_batch, game, action, active_timing,
-                                                    args.handoff_release_keys, pending, **handoff)
-                active_record["action_status"] = "executing"
+                logger.check()
+                if mouse_guard.is_paused():
+                    if not mouse_paused:
+                        mouse_paused = True
+                        pause_ms = int(round(user_mouse_pause_secs * 1000))
+                        print(f"[Paused: user mouse takeover ({pause_ms}ms idle wait)] "
+                              "Releasing inputs until clear...", flush=True)
+                    if executing is not None:
+                        try:
+                            executing.result(timeout=0.3)
+                        except Exception:
+                            pass
+                        if executing.done():
+                            try:
+                                collect_action()
+                            except Exception:
+                                pass
+                            executing = None
+                            active_record = None
+                    if executing is None:
+                        game._execute_no_op_action()
+                    if queued is not None:
+                        _, qrec = queued
+                        qrec["action_status"] = "discarded"
+                        queued = None
+                    if pending is not None and pending.done():
+                        _, _, prec = collect_response(pending)
+                        prec["action_status"] = "discarded"
+                        pending = None
+                    flush_records()
+                    game._wait(0.02)
+                    continue
+                elif mouse_paused:
+                    mouse_paused = False
+                    print("[Resumed] User mouse idle; resuming control.", flush=True)
 
-            flush_records()
-            futures = [future for future in (pending, executing) if future is not None]
-            if futures:
-                # Future completion wakes this immediately; the timeout only
-                # bounds stop checks while both workers are still busy.
-                wait(futures, timeout=0.02, return_when=FIRST_COMPLETED)
-            elif args.max_steps and requests >= args.max_steps:
-                break
-            else:
-                # Only consecutive inference failures take this backoff path.
-                # A normal late response still hands off immediately.
-                game._wait(min(0.02, retry.remaining()))
+                if executing is not None and executing.done():
+                    collect_action()
+                    executing = None
+                    active_record = None
+
+                if pending is not None and pending.done():
+                    _, action, record = collect_response(pending)
+                    pending = None
+                    # A failed request must not insert a timed six-frame empty action.
+                    if "error" not in record and action:
+                        invalid_actions = 0
+                        retry.reset()
+                        record["action_status"] = "queued"
+                        queued = (action, record)
+                    else:
+                        invalid_output = ("error" not in record or
+                                          (record.get("error_phase") == "parse"
+                                           and record.get("retryable", False)))
+                        # Retry recoverable failures until stopped or the request
+                        # limit is reached; permanent errors still fail fast.
+                        if not record.get("retryable", True):
+                            raise RuntimeError(f"Inference stopped for a non-retryable error: "
+                                               f"{record.get('error', 'Model returned no action frames')}")
+                        if invalid_output:
+                            invalid_actions += 1
+                            record["consecutive_invalid_actions"] = invalid_actions
+                            if invalid_actions >= INVALID_ACTION_RESET_THRESHOLD:
+                                recovery_record = record
+                                record.update(context_recovery_status="pending",
+                                              context_recovery_attempts=[])
+                        record["retry_delay_seconds"] = retry.defer()
+                        failure_kind = "invalid model action" if invalid_output else "inference request failed"
+                        print(f"Observation {record['observation_index']}: {failure_kind}; "
+                              f"discarding and retrying in {retry.delay:g}s: "
+                              f"{record.get('error', 'Model returned no action frames')}", flush=True)
+
+                if pending is None and executing is None:
+                    # An early reply waits for the current batch to finish. A late
+                    # reply ends the idle wait immediately. In both cases sample
+                    # NOW, before dispatching the returned action, not at reply
+                    # arrival or batch completion if the other is still pending.
+                    if (args.max_steps == 0 or requests < args.max_steps) and retry.remaining() == 0:
+                        if recovery_record is not None:
+                            # Both workers are idle; no request or action can race
+                            # the server reset. Capture a new frame only afterwards.
+                            game._execute_no_op_action()
+                            attempt = {"started_at_unix": time.time()}
+                            recovery_record["context_recovery_attempts"].append(attempt)
+                            print("Repeated invalid actions; clearing model history and KV cache.", flush=True)
+                            try:
+                                model_client.reset_context()
+                            except Exception as exc:
+                                details = error_details(exc, "request")
+                                attempt.update(error=str(exc), **details)
+                                recovery_record["context_recovery_status"] = (
+                                    "retrying" if details["retryable"] else "failed")
+                                if not details["retryable"]:
+                                    raise
+                                retry.defer()
+                                print(f"Model context reset failed; retrying in {retry.delay:g}s: {exc}", flush=True)
+                            else:
+                                recovery_record["context_recovery_status"] = "completed"
+                                recovery_record = None
+                                invalid_actions = 0
+                                instruction = args.instruction
+                                retry.reset()
+                                print("Model context reset; capturing a new frame and continuing.", flush=True)
+                            finally:
+                                attempt["finished_at_unix"] = time.time()
+                        if recovery_record is None:
+                            pending = submit_observation()
+
+                if executing is None and queued is not None:
+                    action, active_record = queued
+                    queued = None
+                    game._check_stop()
+                    active_timing = {}
+                    handoff = {} if latency is None else dict(continuity=continuity, next_requested_at=requested_at,
+                                                             predicted_latency=latency.seconds)
+                    executing = action_executor.submit(_execute_batch, game, action, active_timing,
+                                                        args.handoff_release_keys, pending, **handoff)
+                    active_record["action_status"] = "executing"
+
+                flush_records()
+                futures = [future for future in (pending, executing) if future is not None]
+                if futures:
+                    # Future completion wakes this immediately; the timeout only
+                    # bounds stop checks while both workers are still busy.
+                    wait(futures, timeout=0.02, return_when=FIRST_COMPLETED)
+                elif args.max_steps and requests >= args.max_steps:
+                    break
+                else:
+                    # Only consecutive inference failures take this backoff path.
+                    # A normal late response still hands off immediately.
+                    game._wait(min(0.02, retry.remaining()))
     finally:
         if recovery_record is not None and recovery_record.get("context_recovery_status") in {"pending", "retrying"}:
             recovery_record["context_recovery_status"] = "cancelled"
