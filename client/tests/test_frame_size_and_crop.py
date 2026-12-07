@@ -32,18 +32,21 @@ class FrameSizeAndCropTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     inference.parse_frame_size(bad)
 
-    def test_process_frame_respects_target_and_auto_cap(self):
+    def test_process_frame_respects_target_and_never_upscales(self):
         frame_1440p = np.zeros((1440, 2560, 3), dtype=np.uint8)
         inference.set_target_frame_size("1280x720")
         self.assertEqual(_decode_b64_jpeg_shape(inference.process_frame(frame_1440p)), (1280, 720))
 
+        # Smaller cropped windows stay at their native resolution (no upscaling)
+        frame_small = np.zeros((480, 864, 3), dtype=np.uint8)
+        self.assertEqual(_decode_b64_jpeg_shape(inference.process_frame(frame_small)), (864, 480))
+
         inference.set_target_frame_size("960x540")
         self.assertEqual(_decode_b64_jpeg_shape(inference.process_frame(frame_1440p)), (960, 540))
+        self.assertEqual(_decode_b64_jpeg_shape(inference.process_frame(frame_small)), (864, 480))
 
         inference.set_target_frame_size("auto")
         self.assertEqual(_decode_b64_jpeg_shape(inference.process_frame(frame_1440p)), (1920, 1080))
-
-        frame_small = np.zeros((480, 864, 3), dtype=np.uint8)
         self.assertEqual(_decode_b64_jpeg_shape(inference.process_frame(frame_small)), (864, 480))
 
     def test_cli_parses_frame_size_and_no_crop_window(self):
