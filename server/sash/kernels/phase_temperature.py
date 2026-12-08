@@ -157,7 +157,7 @@ def _as_triton_ptr_arg(t: torch.Tensor) -> torch.Tensor:
 def scale_target(logits, tokens, state, reasoning_temperature, action_temperature,
                  reasoning_top_p=1.0, action_top_p=1.0, preserve_zero_mass=False,
                  action_token_ids=None):
-    if state.is_cuda and tokens.is_cuda and tokens.numel() == 4:
+    if state.device.type in ("cuda", "xpu") and tokens.device.type in ("cuda", "xpu") and tokens.numel() == 4:
         tok_flat = tokens.reshape(4).contiguous()
         phases = torch.empty(4, dtype=torch.bool, device=tokens.device)
         _phase_4_kernel[(1,)](_as_triton_ptr_arg(state), tok_flat, phases.view(torch.int8))
@@ -173,7 +173,7 @@ def scale_target(logits, tokens, state, reasoning_temperature, action_temperatur
         if logits.dtype == torch.float32 and reasoning_top_p >= 1.0 and action_top_p >= 1.0:
             return logits, phases
         scaled = logits.to(torch.float32, copy=True)
-    elif logits.is_cuda and logits.is_contiguous() and logits.ndim == 2 and logits.shape[0] == 4:
+    elif logits.device.type in ("cuda", "xpu") and logits.is_contiguous() and logits.ndim == 2 and logits.shape[0] == 4:
         n_cols = logits.shape[1]
         scaled = torch.empty((4, n_cols), dtype=torch.float32, device=logits.device)
         BLOCK = 1024
@@ -192,7 +192,7 @@ def scale_target(logits, tokens, state, reasoning_temperature, action_temperatur
         use_sparse_action = (
             action_top_p < 1.0
             and action_token_ids is not None
-            and scaled.is_cuda
+            and scaled.device.type in ("cuda", "xpu")
             and scaled.ndim == 2
             and 0 < int(action_token_ids.numel()) <= 4096
         )
@@ -233,7 +233,7 @@ def scale_target(logits, tokens, state, reasoning_temperature, action_temperatur
             return scaled, phases
         use_bf16_hist = (
             _TOP_P_IMPL == 'bf16_histogram'
-            or (_TOP_P_IMPL == 'auto' and scaled.is_cuda and scaled.ndim == 2
+            or (_TOP_P_IMPL == 'auto' and scaled.device.type in ("cuda", "xpu") and scaled.ndim == 2
                 and scaled.shape[-1] > 4096)
         )
         if use_bf16_hist:
@@ -273,7 +273,7 @@ def scale_target(logits, tokens, state, reasoning_temperature, action_temperatur
 def commit_verified_phase(state, phases, accepts):
     # Slot k follows confirm + k accepted drafts. The sampled correction/bonus
     # becomes next step's confirm and is processed exactly once on that step.
-    if (state.is_cuda and phases.is_cuda and accepts.is_cuda
+    if (state.device.type in ("cuda", "xpu") and phases.device.type in ("cuda", "xpu") and accepts.device.type in ("cuda", "xpu")
             and state.dtype == torch.bool and phases.dtype == torch.bool
             and accepts.numel() == 3 and phases.numel() == 4
             and accepts.is_contiguous() and phases.is_contiguous()):

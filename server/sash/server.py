@@ -203,10 +203,12 @@ _ev: list = []                 # pre-allocated CUDA timing events, reused every 
 
 def _describe_gpu(device: torch.device) -> dict:
     """Read the serving rank's device identity once at startup."""
-    props = torch.cuda.get_device_properties(device.index)
+    from sash.kernels import device_backend as _db
+    idx = device.index if device.index is not None else 0
+    props = _db.device_mod(device).get_device_properties(device.index)
     raw_uuid = getattr(props, "uuid", None)
     gpu_uuid = str(raw_uuid) if raw_uuid is not None else ""
-    if gpu_uuid and torch.version.hip is None:
+    if gpu_uuid and device.type == "cuda" and torch.version.hip is None:
         gpu_uuid = "GPU-" + gpu_uuid.removeprefix("GPU-")
     pci_address = None
     domain, bus, slot = (getattr(props, field, None)
@@ -216,7 +218,7 @@ def _describe_gpu(device: torch.device) -> dict:
     return {
         "gpu": props.name,
         "gpu_uuid": gpu_uuid or None,
-        "gpu_device_index": device.index,
+        "gpu_device_index": idx,
         "gpu_pci_address": pci_address,
     }
 
@@ -231,7 +233,8 @@ def init_engine() -> None:
     _processor = AutoProcessor.from_pretrained(MODEL_PATH)
     _ip = _processor.image_processor
     _ps, _ms, _tps = _ip.patch_size, _ip.merge_size, _ip.temporal_patch_size
-    _ev = [torch.cuda.Event(enable_timing=True) for _ in range(5)]
+    from sash.kernels import device_backend as _db
+    _ev = [_db.Event(enable_timing=True, device=DEVICE) for _ in range(5)]
     special_tokens.validate(_processor.tokenizer)
     if getattr(_executor, "_tp2_coord", None) is not None:
         import atexit
@@ -326,7 +329,11 @@ _predecoded_tls = threading.local()
 
 
 def _cuda_sync() -> None:
-    """Synchronize CUDA only when a CUDA device is available (safe in CPU-only unit tests)."""
+    """Synchronize active GPU (CUDA/ROCm or Intel XPU) when available (safe in CPU-only unit tests)."""
+    from sash.kernels import device_backend as _db
+    if _db.is_xpu_device(None):
+        _db.synchronize("xpu")
+        return
     cuda = getattr(torch, "cuda", None)
     if cuda is None:
         return

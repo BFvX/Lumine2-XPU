@@ -183,51 +183,48 @@ def _kv_attn_split_kernel(
         + h_idx * spmh + pid_s.to(tl.int64) * spms
     )
 
-    if block_start >= block_end:
-        tl.store(pm_ptrs, tl.full([G_PAD], float("-inf"), tl.float32), mask=g_mask)
-        tl.store(pl_ptrs, tl.zeros([G_PAD], tl.float32), mask=g_mask)
-        return
-
-    q_ptrs = (
-        Q + pid_b.to(tl.int64) * sqz + pid_t.to(tl.int64) * sqt
-        + h_idx[:, None] * sqh + offs_d[None, :].to(tl.int64) * sqd
-    )
-    q = tl.load(q_ptrs, mask=g_mask[:, None] & d_mask[None, :], other=0.0)
-
-    offs_n = tl.arange(0, BLOCK_N)
-    kc_base = KC + pid_b.to(tl.int64) * skcz + pid_kh.to(tl.int64) * skch + offs_d[None, :].to(tl.int64) * skcd
-    vc_base = VC + pid_b.to(tl.int64) * svcz + pid_kh.to(tl.int64) * svch + offs_d[None, :].to(tl.int64) * svcd
-
     m_i = tl.full([G_PAD], float("-inf"), tl.float32)
     l_i = tl.zeros([G_PAD], tl.float32)
     acc = tl.zeros([G_PAD, HEAD_DIM], tl.float32)
-    qk_scale = sm_scale * 1.4426950408889634
 
-    start_n = block_start * BLOCK_N
-    end_n = block_end * BLOCK_N
-    for cur_n in range(start_n, end_n, BLOCK_N):
-        n_pos = cur_n + offs_n
-        n_mask = n_pos < kv_len
-        k = tl.load(kc_base + n_pos[:, None].to(tl.int64) * skct, mask=n_mask[:, None] & d_mask[None, :], other=0.0)
-        qk = tl.dot(q, tl.trans(k)) * qk_scale
-        qk = tl.where(n_mask[None, :], qk, float("-inf"))
-        m_ij = tl.maximum(m_i, tl.max(qk, 1))
-        m_safe = tl.where(m_ij == float("-inf"), 0.0, m_ij)
-        p = tl.where(n_mask[None, :], tl.math.exp2(qk - m_safe[:, None]), 0.0)
-        alpha = tl.where(m_ij == float("-inf"), 1.0, tl.math.exp2(m_i - m_safe))
-        l_i = l_i * alpha + tl.sum(p, 1)
-        acc = acc * alpha[:, None]
-        v = tl.load(vc_base + n_pos[:, None].to(tl.int64) * svct, mask=n_mask[:, None] & d_mask[None, :], other=0.0)
-        acc = tl.dot(p.to(v.dtype), v, acc)
-        m_i = m_ij
+    if block_start < block_end:
+        q_ptrs = (
+            Q + pid_b.to(tl.int64) * sqz + pid_t.to(tl.int64) * sqt
+            + h_idx[:, None] * sqh + offs_d[None, :].to(tl.int64) * sqd
+        )
+        q = tl.load(q_ptrs, mask=g_mask[:, None] & d_mask[None, :], other=0.0)
+
+        offs_n = tl.arange(0, BLOCK_N)
+        kc_base = KC + pid_b.to(tl.int64) * skcz + pid_kh.to(tl.int64) * skch + offs_d[None, :].to(tl.int64) * skcd
+        vc_base = VC + pid_b.to(tl.int64) * svcz + pid_kh.to(tl.int64) * svch + offs_d[None, :].to(tl.int64) * svcd
+        qk_scale = sm_scale * 1.4426950408889634
+
+        start_n = block_start * BLOCK_N
+        end_n = block_end * BLOCK_N
+        for cur_n in range(start_n, end_n, BLOCK_N):
+            n_pos = cur_n + offs_n
+            n_mask = n_pos < kv_len
+            k = tl.load(kc_base + n_pos[:, None].to(tl.int64) * skct, mask=n_mask[:, None] & d_mask[None, :], other=0.0)
+            qk = tl.dot(q, tl.trans(k)) * qk_scale
+            qk = tl.where(n_mask[None, :], qk, float("-inf"))
+            m_ij = tl.maximum(m_i, tl.max(qk, 1))
+            m_safe = tl.where(m_ij == float("-inf"), 0.0, m_ij)
+            p = tl.where(n_mask[None, :], tl.math.exp2(qk - m_safe[:, None]), 0.0)
+            alpha = tl.where(m_ij == float("-inf"), 1.0, tl.math.exp2(m_i - m_safe))
+            l_i = l_i * alpha + tl.sum(p, 1)
+            acc = acc * alpha[:, None]
+            v = tl.load(vc_base + n_pos[:, None].to(tl.int64) * svct, mask=n_mask[:, None] & d_mask[None, :], other=0.0)
+            acc = tl.dot(p.to(v.dtype), v, acc)
+            m_i = m_ij
+
+        po_ptrs = (
+            PART_O + pid_b.to(tl.int64) * spoz + pid_t.to(tl.int64) * spot
+            + h_idx[:, None] * spoh + pid_s.to(tl.int64) * spos + offs_d[None, :].to(tl.int64) * spod
+        )
+        tl.store(po_ptrs, acc, mask=g_mask[:, None] & d_mask[None, :])
 
     tl.store(pm_ptrs, m_i, mask=g_mask)
     tl.store(pl_ptrs, l_i, mask=g_mask)
-    po_ptrs = (
-        PART_O + pid_b.to(tl.int64) * spoz + pid_t.to(tl.int64) * spot
-        + h_idx[:, None] * spoh + pid_s.to(tl.int64) * spos + offs_d[None, :].to(tl.int64) * spod
-    )
-    tl.store(po_ptrs, acc, mask=g_mask[:, None] & d_mask[None, :])
 
 
 @triton.jit
@@ -286,11 +283,11 @@ _SDPA_PATH_CACHE: dict[tuple[int, torch.dtype, int, bool], str] = {}
 
 
 def _probe_sdpa_path(device: torch.device, dtype: torch.dtype, dim: int, is_gqa: bool) -> str:
-    key = (device.index or 0, dtype, dim, is_gqa)
+    key = (device.type, device.index or 0, dtype, dim, is_gqa)
     cached = _SDPA_PATH_CACHE.get(key)
     if cached is not None:
         return cached
-    if dtype not in (torch.bfloat16, torch.float16) or not device.type == "cuda":
+    if dtype not in (torch.bfloat16, torch.float16) or device.type not in ("cuda", "xpu"):
         _SDPA_PATH_CACHE[key] = "triton"
         return "triton"
 
@@ -356,7 +353,14 @@ _IS_ROCM = getattr(torch.version, "hip", None) is not None
 def _launch_triton_prefill(q, k, v, causal: bool):
     B, Lq, H, D = q.shape
     Lk, KH = k.shape[1], k.shape[2]
-    if _IS_ROCM:
+    if q.device.type == "xpu":
+        # Intel Xe2 (BMG) with 128 KB SLM and 16-wide sub-groups: keep BLOCK_M / num_warps <= 4 and BLOCK_N >= 32.
+        if D > 128:
+            head_dim, block_m, block_n, warps, stages = 256, 32, 64, 8, 1
+        else:
+            head_dim = triton.next_power_of_2(D) if D >= 16 else 16
+            block_m, block_n, warps, stages = 32, 64, 8, 1
+    elif _IS_ROCM:
         # AMD RDNA3 has 64 KB LDS/CU; keep tiles and pipeline depth within 64 KB.
         if D > 128:
             head_dim, block_m, block_n, warps, stages = 256, 32, 32, 4, 1
@@ -442,8 +446,9 @@ def flash_attn_with_kvcache(
 
     num_splits = 16
     g_pad = max(16, triton.next_power_of_2(G))
-    block_n = 32 if _IS_ROCM else 64
-    num_stages = 1 if _IS_ROCM else 2
+    use_compact = _IS_ROCM or q.device.type == "xpu"
+    block_n = 32 if use_compact else 64
+    num_stages = 1 if use_compact else 2
     part_o = torch.empty((B, T, H, num_splits, D), dtype=torch.float32, device=q.device)
     part_m = torch.empty((B, T, H, num_splits), dtype=torch.float32, device=q.device)
     part_l = torch.empty((B, T, H, num_splits), dtype=torch.float32, device=q.device)

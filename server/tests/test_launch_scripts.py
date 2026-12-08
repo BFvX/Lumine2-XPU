@@ -18,7 +18,7 @@ class LaunchScriptTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.server = self.root / "server space's 中文"
         self.server.mkdir()
-        for name in ('start.sh', 'install.sh', 'install_rocm.sh'):
+        for name in ('start.sh', 'install.sh', 'install_rocm.sh', 'install_xpu.sh'):
             shutil.copy2(SERVER / name, self.server / name)
         (self.server / 'sash').mkdir()
         (self.server / 'sash/server.py').touch()
@@ -43,7 +43,7 @@ with open(os.environ['CALL_LOG'], 'a') as f:
     f.write(json.dumps({'args': sys.argv[1:], 'model': os.getenv('MODEL_PATH'),
                         'cuda': os.getenv('CUDA_HOME'), 'rocm': os.getenv('ROCM_PATH'),
                         'aotriton': os.getenv('TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL'),
-                        'hsa_override': os.getenv('HSA_OVERRIDE_GFX_VERSION'),
+                        'hsa_override': os.getenv('HSA_OVERRIDE_GFX_VERSION'), 'oneapi_selector': os.getenv('ONEAPI_DEVICE_SELECTOR'),
                         'cwd': os.getcwd(),
                         'storage': {key: os.getenv(key) for key in ('UV_PYTHON_INSTALL_DIR',
                             'UV_CACHE_DIR', 'PIP_CACHE_DIR', 'TMPDIR', 'HF_HOME',
@@ -62,7 +62,7 @@ if os.getenv('FAIL_PIP') and sys.argv[1:3] == ['-m', 'pip']:
                     'TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR',
                     'CUDA_CACHE_PATH', 'XDG_CACHE_HOME', 'ROCM_PATH',
                     'TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL', 'HSA_ENABLE_DXG_DETECTION',
-                    'HSA_OVERRIDE_GFX_VERSION', 'ROCPROFILER_REGISTER_ENABLED'):
+                    'HSA_OVERRIDE_GFX_VERSION', 'ROCPROFILER_REGISTER_ENABLED', 'ONEAPI_DEVICE_SELECTOR'):
             self.env.pop(key, None)
 
     @staticmethod
@@ -228,6 +228,34 @@ target.chmod(0o755)
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue((self.server / '.install-cache/launch.env').is_file())
+
+
+    def test_install_xpu_and_start_preserve_settings_and_caches(self):
+        missing = self.run_script('install_xpu.sh')
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('--model-path', missing.stderr)
+
+        result = self.run_script(
+            'install_xpu.sh', '--model-path', str(self.model),
+            ONEAPI_DEVICE_SELECTOR='level_zero:0',
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        cache = self.server / '.install-cache'
+        for key in ('TMPDIR', 'HF_HOME', 'TRITON_CACHE_DIR', 'TORCH_EXTENSIONS_DIR', 'CUDA_CACHE_PATH'):
+            self.assertTrue(Path(self.calls()[-1]['storage'][key]).is_relative_to(cache), key)
+        self.assertEqual(self.calls()[-1]['args'], ['-m', 'sash.check_install', '--smoke'])
+        self.assertEqual(self.calls()[-1]['oneapi_selector'], 'level_zero:0')
+        self.assertEqual((cache / 'launch.env').stat().st_mode & 0o777, 0o600)
+
+        repeat = self.run_script('install_xpu.sh')
+        self.assertEqual(repeat.returncode, 0, repeat.stderr)
+        self.assertEqual(self.calls()[-1]['oneapi_selector'], 'level_zero:0')
+
+        result = self.run_script('start.sh', '--port', '8003')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls()[-1]['model'], str(self.model))
+        self.assertEqual(self.calls()[-1]['oneapi_selector'], 'level_zero:0')
+        self.assertIn('8003', self.calls()[-1]['args'])
 
 
 if __name__ == '__main__':

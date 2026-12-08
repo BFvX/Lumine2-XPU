@@ -104,18 +104,18 @@ def causal_conv1d_fn(x, weight, bias=None, activation=None, initial_states=None,
     if activation not in (None, False, "silu"):
         raise NotImplementedError(f"causal_conv1d_fn fallback supports silu, got {activation!r}")
     width = weight.shape[-1]
-    if triton is None or not x.is_cuda or width < 1 or width > 8 or x.ndim != 3:
+    if triton is None or x.device.type not in ("cuda", "xpu") or width < 1 or width > 8 or x.ndim != 3:
         return _causal_conv1d_pytorch(x, weight, bias=bias, activation=activation, initial_states=initial_states)
 
     B, C, L = x.shape
     w2d = weight.reshape(C, width)
-    if not w2d.is_cuda:
+    if w2d.device != x.device:
         w2d = w2d.to(x.device)
     has_bias = bias is not None
     b_ptr = bias.contiguous() if has_bias else x
     has_init = initial_states is not None and width > 1
     if has_init:
-        init_t = initial_states if initial_states.is_cuda else initial_states.to(x.device)
+        init_t = initial_states if initial_states.device == x.device else initial_states.to(x.device)
         sib, sic, siw = init_t.stride(0), init_t.stride(1), init_t.stride(2)
     else:
         init_t = x

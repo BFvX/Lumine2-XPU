@@ -96,7 +96,10 @@ def validate_mtp_action_grammar(enabled, action_grammar, adaptive_draft):
 
 
 class DeviceActionGrammar:
-    def __init__(self, compiled, device='cuda', weights=None):
+    def __init__(self, compiled, device=None, weights=None):
+        if device is None:
+            from sash.kernels.device_backend import default_device_type
+            device = default_device_type()
         self.compiled = compiled
         self.vocab = compiled.vocab_size
         self.columns = compiled.transitions.shape[1]

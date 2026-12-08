@@ -544,8 +544,8 @@ KV cache precision, attention backends and architecture-specific kernel switches
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">FUSED_<wbr>DECODE_<wbr>NSPLIT</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">32</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Split count of the fused T=4 decode attention (non-SM90). <em>(advanced)</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Split count of the fused T=4 decode attention (non-SM90). Default: 64 on Intel XPU, 32 otherwise. <em>(advanced)</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">UNIFIED_<wbr>DECODE_<wbr>GRAPH</code></td>

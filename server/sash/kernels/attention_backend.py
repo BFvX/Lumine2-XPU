@@ -7,6 +7,13 @@ ATTENTION_BACKEND = (config.get_str("ATTENTION_BACKEND") or config.recommended_b
 if ATTENTION_BACKEND == "fa3":
     import torch
     is_rocm = getattr(torch.version, "hip", None) is not None
+    is_xpu = (not torch.cuda.is_available()) and hasattr(torch, "xpu") and torch.xpu.is_available()
+    if is_xpu:
+        gpu_tag = f"Intel XPU ({torch.xpu.get_device_name()})"
+        raise RuntimeError(
+            f"The FA3 build targets Hopper SM90 (H20/H100/H200/GH200); this GPU is "
+            f"{gpu_tag}. Intel XPU GPUs require ATTENTION_BACKEND=portable."
+        )
     if torch.cuda.is_available() and (is_rocm or torch.cuda.get_device_capability() != (9, 0)):
         major, minor = torch.cuda.get_device_capability()
         if is_rocm:

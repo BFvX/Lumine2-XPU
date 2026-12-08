@@ -47,8 +47,9 @@ import torch
 import triton
 import triton.language as tl
 from sash.kernels.decode_dequant import _dq_e4m3_bf16
+from sash.kernels.device_backend import default_device_type as _default_device_type, is_xpu_available as _is_xpu_available
 
-_DEVICE = "cuda"
+_DEVICE = _default_device_type()
 
 
 # ══════════════════════════════════════════════════════════════════════════════
@@ -718,6 +719,46 @@ def fused_rms_norm_gated_fp8(
     return fp8_out, scale_a
 
 
+@triton.jit(do_not_specialize=["stride_out_tok", "stride_z_tok"])
+def _fused_rms_norm_gated_bf16_kernel(
+    OUT_ptr, Z_ptr, W_ptr, RES_ptr,
+    stride_out_tok, stride_out_head,
+    stride_z_tok,   stride_z_head,
+    H:     tl.constexpr,
+    D:     tl.constexpr,
+    BLOCK: tl.constexpr,
+    EPS:   tl.constexpr,
+):
+    tok  = tl.program_id(0)
+    h    = tl.program_id(1)
+    cols = tl.arange(0, BLOCK)
+    mask = cols < D
+    o    = tl.load(OUT_ptr + tok * stride_out_tok + h * stride_out_head + cols, mask=mask, other=0.0).to(tl.float32)
+    z    = tl.load(Z_ptr   + tok * stride_z_tok   + h * stride_z_head   + cols, mask=mask, other=0.0).to(tl.float32)
+    w    = tl.load(W_ptr   + cols, mask=mask, other=0.0).to(tl.float32)
+    rms_inv = tl.rsqrt(tl.sum(o * o) / D + EPS)
+    normed  = (o * rms_inv).to(tl.bfloat16) * w.to(tl.bfloat16)
+    silu_z  = (z / (1.0 + tl.exp(-z))).to(tl.bfloat16)
+    tl.store(RES_ptr + tok * (H * D) + h * D + cols, (normed * silu_z).to(tl.bfloat16), mask=mask)
+
+
+def fused_rms_norm_gated_bf16(
+    out: torch.Tensor, z: torch.Tensor, w: torch.Tensor, eps: float = 1e-6
+) -> torch.Tensor:
+    """Per-head RMSNorm(out)*w*silu(z) -> BF16 [tokens, H*D]."""
+    tokens, H, D = out.shape
+    res = torch.empty(tokens, H * D, dtype=torch.bfloat16, device=out.device)
+    BLOCK = triton.next_power_of_2(D)
+    _fused_rms_norm_gated_bf16_kernel[(tokens, H)](
+        out, z, w, res,
+        out.stride(0), out.stride(1),
+        z.stride(0),   z.stride(1),
+        H=H, D=D, BLOCK=BLOCK, EPS=eps,
+        num_warps=max(1, min(16, BLOCK // 64)),
+    )
+    return res
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # § 3b  fused_qk_norm_rope
 # ══════════════════════════════════════════════════════════════════════════════
@@ -1246,7 +1287,7 @@ _FP8W_AUTOTUNE_CONFIGS = (
         triton.Config({'BLOCK_N': 128, 'BLOCK_K': 128, 'num_stages': 2}, num_warps=8),
         triton.Config({'BLOCK_N': 128, 'BLOCK_K':  64, 'num_stages': 2}, num_warps=8),
     ]
-    if getattr(torch.version, "hip", None) is not None
+    if getattr(torch.version, "hip", None) is not None or ((not torch.cuda.is_available()) and _is_xpu_available())
     else [
         # Small BLOCK_N → more CTAs → SM saturation for small N (e.g. N=4096)
         # BLOCK_N=16, N=4096 → 256 CTAs on 170 SMs → ~150% utilisation → near-peak BW
@@ -1335,6 +1376,8 @@ def fp8w_bf16a_gemm(x: torch.Tensor,
     Returns:
         [..., N] bfloat16
     """
+    if w_fp8.dtype == torch.bfloat16:
+        return torch.nn.functional.linear(x, w_fp8)
     orig = x.shape
     x2d  = x.reshape(-1, x.shape[-1]).contiguous()
     M, K = x2d.shape

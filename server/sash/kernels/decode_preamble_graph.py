@@ -9,6 +9,7 @@ bubble and ~18 eager kernel launches per decode step.
 """
 import torch
 import triton
+from sash.kernels import device_backend as _db
 import triton.language as tl
 from sash.kernels.arch_profile import get_arch_profile
 from sash.kernels.phase_temperature import scale_target, commit_verified_phase
@@ -269,8 +270,8 @@ def install(ex):
             for mid in (mid0, mid1, mid2):
                 assert mid.stride() == conv.stride() and mid.storage_offset() == 0
         ex._step_meta_dev = torch.zeros(11, dtype=torch.int32, device=ex.tok.device)
-        ex._step_meta_pin = torch.zeros(11, dtype=torch.int32, pin_memory=True)
-        ex._step_meta_event = torch.cuda.Event()
+        ex._step_meta_pin = _db.make_pinned_zeros(11, dtype=torch.int32, device=ex.tok.device)
+        ex._step_meta_event = _db.Event(device=ex.tok.device)
         ex._dummy_i8 = torch.zeros(1, dtype=torch.int8, device=ex.tok.device)
         ex._dummy_i32 = torch.zeros(1, dtype=torch.int32, device=ex.tok.device)
     ex._use_unified_step_graph = use_unified
@@ -278,7 +279,7 @@ def install(ex):
     # Graph setup must not change live buffers or the histories saved by the
     # benchmark. Preserve graph input/output tensors before warmup.
     saved = [(v, v.clone()) for v in vars(ex).values() if isinstance(v, torch.Tensor)]
-    rng = torch.cuda.get_rng_state()
+    rng = _db.get_rng_state(ex.tok.device)
     dev = ex.tok.device
     k = ex.mtp_logits_out.shape[-1]
     if not hasattr(ex, "spec_q0") or ex.spec_q0 is None:
@@ -395,17 +396,17 @@ def install(ex):
             _emit_post_verify_and_d0(ex, drafts, accepts, sampled, max_acc=3, chain_entries=2)
         return d1, d2, drafts, accepts, sampled, p, q
 
-    stream = torch.cuda.Stream()
-    stream.wait_stream(torch.cuda.current_stream())
+    stream = _db.Stream(dev)
+    stream.wait_stream(_db.current_stream(dev))
     ex._record_dn_snaps = True
-    with torch.cuda.stream(stream):
+    with _db.stream_ctx(stream):
         for _ in range(3):
             preamble()
-    torch.cuda.current_stream().wait_stream(stream)
-    torch.cuda.synchronize()
-    graph = torch.cuda.CUDAGraph()
+    _db.current_stream(dev).wait_stream(stream)
+    _db.synchronize(dev)
+    graph = _db.Graph(dev)
     ex.capturing = True
-    with torch.cuda.graph(graph):
+    with _db.graph_ctx(graph):
         outputs = preamble()
     ex.capturing = False
     dn = list(ex.dn.values())
@@ -481,14 +482,14 @@ def install(ex):
 
         ex._reset_local() if hasattr(ex, "_reset_local") else ex.reset()
         ex.temperature_phase.zero_()
-        with torch.cuda.stream(stream):
+        with _db.stream_ctx(stream):
             for _ in range(3):
                 preamble_r2()
-        torch.cuda.current_stream().wait_stream(stream)
-        torch.cuda.synchronize()
-        graph_r2 = torch.cuda.CUDAGraph()
+        _db.current_stream(dev).wait_stream(stream)
+        _db.synchronize(dev)
+        graph_r2 = _db.Graph(dev)
         ex.capturing = True
-        with torch.cuda.graph(graph_r2):
+        with _db.graph_ctx(graph_r2):
             preamble_r2()
         ex.capturing = False
         dn_r2 = list(ex.dn.values())
@@ -499,9 +500,9 @@ def install(ex):
     ex._reset_local() if hasattr(ex, "_reset_local") else ex.reset()
     for live, value in saved:
         live.copy_(value)
-    torch.cuda.set_rng_state(rng)
+    _db.set_rng_state(rng, dev)
     if ex.action_grammar is not None:
         ex.action_grammar.reset()
-    torch.cuda.synchronize()
+    _db.synchronize(dev)
     tag = "unified full-step (MTP + main + sampler + rollback + d0)" if use_unified else "MTP chain + main model + exact sampler"
     print(f'[Decode graph] captured {tag}', flush=True)

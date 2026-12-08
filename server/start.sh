@@ -78,6 +78,9 @@ if [[ -f "$APP_DIR/.install-cache/launch.env" ]]; then
     if [[ -n "${LUMINE_CC:-}" ]]; then
         export CC="${CC:-$LUMINE_CC}"
     fi
+    if [[ -n "${LUMINE_ONEAPI_DEVICE_SELECTOR:-}" ]]; then
+        export ONEAPI_DEVICE_SELECTOR="${ONEAPI_DEVICE_SELECTOR:-$LUMINE_ONEAPI_DEVICE_SELECTOR}"
+    fi
 fi
 if [[ -z "${PYTHON_BIN:-}" ]]; then
     if [[ -x "${VENV_DIR:-$APP_DIR/.venv}/bin/python" ]]; then

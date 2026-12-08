@@ -92,7 +92,7 @@ def phase_adaptive_draft_head(x, full_w, full_scale, short_w, short_scale,
     short_ids (and optional reason_ids) must be unique valid vocabulary IDs.
     All batch rows share one scalar phase, as in the single-sequence MTP graph.
     """
-    if x.dtype != torch.bfloat16 or not x.is_cuda:
+    if x.dtype != torch.bfloat16 or x.device.type not in ("cuda", "xpu"):
         raise ValueError('Phase-adaptive draft head requires CUDA BF16 activations')
     if reasoning_phase.dtype != torch.bool or reasoning_phase.numel() != 1:
         raise ValueError('reasoning_phase must be a scalar bool CUDA tensor')
@@ -138,7 +138,7 @@ def phase_adaptive_draft_head(x, full_w, full_scale, short_w, short_scale,
     profile = get_arch_profile(x.device)
     block_h = profile.draft_block_h
     use_fp16 = profile.draft_use_fp16
-    n_stages = 2 if profile.is_rocm else 3
+    n_stages = 2 if (profile.is_rocm or profile.is_xpu) else 3
     _phase_draft_kernel[(triton.cdiv(max_n, 64),)](
         x2d, rw, rs, rids, short_w, short_scale, short_ids, reasoning_phase, out,
         float(reason_temp), float(action_temp),

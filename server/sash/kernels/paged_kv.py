@@ -306,11 +306,6 @@ def _prefill_attn_split_kernel_fp8_paged(
         + h_pos.to(tl.int64) * sl_h
     )
 
-    if b_start >= b_end:
-        tl.store(o_ptrs, tl.zeros([M, D], dtype=O_PART.type.element_ty), mask=m_mask[:, None])
-        tl.store(lse_ptrs, tl.full([M], float("-inf"), tl.float32), mask=m_mask)
-        return
-
     offs_n = tl.arange(0, BLOCK_N)
     kc_head = KC + pid_kh.to(tl.int64) * sk_h
     vc_head = VC + pid_kh.to(tl.int64) * sv_h
@@ -383,8 +378,17 @@ def fused_prefill_attn_fp8_paged(
     KH, PAGE = kpool.shape[1], kpool.shape[2]
     assert H % KH == 0, f"H={H} must be a multiple of KH={KH}"
     G = H // KH
+    is_xpu = q.device.type == "xpu"
     is_rocm = getattr(torch.version, "hip", None) is not None
-    if (not use_fp8_dot) or is_rocm:
+    if is_xpu:
+        # Intel Xe2 (BMG) with 128 KB SLM and 16-wide sub-groups: keep M / num_warps <= 4 and BLOCK_N >= 32.
+        block_qt = max(1, 32 // G)
+        while block_qt * G < 16:
+            block_qt *= 2
+        block_n = min(64, PAGE)
+        num_warps = max(4, (block_qt * G) // 4)
+        num_stages = 1
+    elif (not use_fp8_dot) or is_rocm:
         # BF16 dots use 2x tile bytes; keep tiles & pipeline depth within RDNA3's 64 KB LDS.
         block_qt = max(1, 32 // G)
         while block_qt * G < 16:
@@ -627,7 +631,8 @@ def paged_slide_all(ex, offset, seq, drop, rope_count, tile_rows=128, num_warps=
         tensors = [pair[0] for pair in layers] + [pair[1] for pair in layers]
         assert all(t.shape == first.shape and t.dtype == first.dtype and t.is_contiguous() for t in tensors)
         ex._paged_slide_ptrs = torch.tensor(
-            [t.data_ptr() for t in tensors], device=first.device, dtype=torch.int64
+            [((t.data_ptr() + (1 << 63)) % (1 << 64)) - (1 << 63) for t in tensors],
+            device=first.device, dtype=torch.int64,
         )
     cos, sin = ex._spinback_factors(rope_count)
     assert cos.numel() == 64 and sin.numel() == 64, "All RoPE pairs must belong to one CTA"

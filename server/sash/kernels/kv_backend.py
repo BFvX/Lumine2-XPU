@@ -219,6 +219,8 @@ class PagedFP8Backend(KVCacheBackend):
         if arch.is_sm120:
             from sash.kernels import sm120_fmha
             self.uses_sm120_prefill = sm120_fmha.is_available()
+        # Intel XPU keeps paged FP8 KV storage + Triton paged decode attention,
+        # but uses paged_gather_tokens + native XMX FlashAttention for prefill (~9x faster at 10K KV).
         self.uses_triton_fp8_prefill = (
             not self.uses_sm120_prefill
             and (arch.is_rocm or arch.capability >= (8, 9))

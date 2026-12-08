@@ -45,9 +45,10 @@ def _run_verify_warmup(model_path: str) -> dict:
     ex = engine.GraphExecutor(w)
     tp2_coord = getattr(ex, "_tp2_coord", None)
     try:
+        from sash.kernels import device_backend as _db
         ex.warmup()
         ex.reset()
-        torch.cuda.synchronize()
+        _db.synchronize(engine.DEVICE)
         arm_snap = triton_jit_guard.arm_guard(strict=True)
         r1_arm = tp2_coord.arm_jit_guard(strict=True) if tp2_coord is not None else None
 
@@ -159,7 +160,7 @@ def _run_verify_warmup(model_path: str) -> dict:
                 ex.decode_step_spec4(req, torch.tensor([[st.THOUGHT_END_ID]], dtype=torch.long, device=engine.DEVICE), bad_draft)
             ex._restore_slot(0)
             ex.reset()
-            torch.cuda.synchronize()
+            _db.synchronize(engine.DEVICE)
 
         final_snap = triton_jit_guard.snapshot()
         r1_snap = tp2_coord.get_jit_stats() if tp2_coord is not None else None
@@ -220,7 +221,10 @@ def main():
         flash_attn_func,
         flash_attn_with_kvcache,
     )
+    from sash.kernels import device_backend as _db
     is_rocm = getattr(torch.version, "hip", None) is not None
+    is_xpu = _db.is_xpu_device(None)
+    dev = _db.default_device_type()
     for name in ('torchvision', 'transformers', 'fla', 'fastapi', 'uvicorn'):
         importlib.import_module(name)
     # The third-party symbols the server imports; fail here rather than at model load.
@@ -248,36 +252,47 @@ def main():
             pass
     result = dict(python=sys.version.split()[0], machine=platform.machine(), packages=versions,
                   rocm_hip=getattr(torch.version, "hip", None),
+                  xpu_available=_db.is_xpu_available(),
+                  device_type=dev,
                   attention_backend=ATTENTION_BACKEND, attention_module=flash_attn_func.__module__,
                   causal_conv1d_module=causal_conv1d_fn.__module__, defaults=config.snapshot())
     sm120_ready = False
     if not args.imports_only:
-        if not torch.cuda.is_available():
-            raise RuntimeError('No CUDA GPU visible. Run on a GPU node; --imports-only is build-time validation only.')
-        capability = torch.cuda.get_device_capability()
-        if is_rocm:
+        if not _db.is_gpu_available():
+            raise RuntimeError('No CUDA/ROCm or Intel XPU GPU visible. Run on a GPU node; --imports-only is build-time validation only.')
+        capability = (0, 0) if is_xpu else torch.cuda.get_device_capability()
+        if is_xpu:
+            gpu_name = torch.xpu.get_device_name()
+            xpu_tag = f'Intel XPU ({gpu_name})'
+            rocm_tag = ''
+        elif is_rocm:
+            gpu_name = torch.cuda.get_device_name()
             try:
                 gcn = (getattr(torch.cuda.get_device_properties(), 'gcnArchName', '') or '').split(':', 1)[0]
             except Exception:
                 gcn = ''
             rocm_tag = f'ROCm {gcn}' if gcn else f'ROCm {capability}'
+            xpu_tag = ''
         else:
+            gpu_name = torch.cuda.get_device_name()
             rocm_tag = ''
-        if ATTENTION_BACKEND == 'fa3' and (is_rocm or capability != (9, 0)):
-            found_tag = rocm_tag if is_rocm else str(capability)
-            raise RuntimeError(f'This FA3 build requires Hopper SM90; found {found_tag}. RTX 5090/SM120 and ROCm GPUs need a different backend/build; no silent fallback.')
-        result.update(gpu=torch.cuda.get_device_name(), capability=capability)
+            xpu_tag = ''
+        if ATTENTION_BACKEND == 'fa3' and (is_rocm or is_xpu or capability != (9, 0)):
+            found_tag = xpu_tag if is_xpu else (rocm_tag if is_rocm else str(capability))
+            raise RuntimeError(f'This FA3 build requires Hopper SM90; found {found_tag}. RTX 5090/SM120, ROCm, and Intel XPU GPUs need a different backend/build; no silent fallback.')
+        result.update(gpu=gpu_name, capability=capability)
         for name in ('sash.kernels.arch_profile', 'sash.kernels.kv_backend', 'sash.kernels.decode_dequant',
                      'sash.kernels.gdn_t4', 'sash.kernels.decode_gemm_bk',
                      'sash.kernels.spec_sampler_exact_parallel', 'sash.kernels.paged_kv', 'sash.kernels.sm90_fp8_kv',
                      'sash.kernels.vit_fp8', 'sash.kernels.sm120_fmha'):
             importlib.import_module(name)
         from sash.kernels.arch_profile import get_arch_profile
-        arch = get_arch_profile()
+        arch = get_arch_profile(dev)
         result['arch_profile'] = {
             'arch_name': arch.arch_name,
             'sm_count': arch.sm_count,
             'is_rocm': arch.is_rocm,
+            'is_xpu': arch.is_xpu,
             'supports_fp8_mm': arch.supports_fp8_mm,
             'kv_backend_kind': arch.kv_backend_kind,
             'decode_nsplit': arch.decode_nsplit,
@@ -292,28 +307,28 @@ def main():
             else:
                 result['sm120_fmha'] = 'unavailable (falling back to paged_fp8 Triton prefill)'
         else:
-            gpu_tag = rocm_tag if is_rocm else f'SM{capability[0]}{capability[1]}'
+            gpu_tag = xpu_tag if is_xpu else (rocm_tag if is_rocm else f'SM{capability[0]}{capability[1]}')
             result['sm120_fmha'] = f'skipped (requires SM120; found {gpu_tag})'
     if args.smoke:
         with torch.inference_mode():
             for dim in (72, 256):
-                q, k, v = [torch.randn(1, 16, 4, dim, device='cuda', dtype=torch.bfloat16) for _ in range(3)]
+                q, k, v = [torch.randn(1, 16, 4, dim, device=dev, dtype=torch.bfloat16) for _ in range(3)]
                 actual = flash_attn_func(q, k, v, causal=False)
                 reference = torch.nn.functional.scaled_dot_product_attention(
                     q.transpose(1, 2).float(), k.transpose(1, 2).float(), v.transpose(1, 2).float()).transpose(1, 2)
                 torch.testing.assert_close(actual.float(), reference, atol=0.01, rtol=0.02)
-            q, k, v = [torch.randn(1, 2, 2, 256, device='cuda', dtype=torch.bfloat16) for _ in range(3)]
-            kc, vc = [torch.zeros(1, 64, 2, 256, device='cuda', dtype=torch.bfloat16) for _ in range(2)]
-            length = torch.tensor([8], device='cuda', dtype=torch.int32)
+            q, k, v = [torch.randn(1, 2, 2, 256, device=dev, dtype=torch.bfloat16) for _ in range(3)]
+            kc, vc = [torch.zeros(1, 64, 2, 256, device=dev, dtype=torch.bfloat16) for _ in range(2)]
+            length = torch.tensor([8], device=dev, dtype=torch.int32)
             output = flash_attn_with_kvcache(q, kc, vc, k=k, v=v, cache_seqlens=length, causal=True)
             assert torch.isfinite(output).all()
             assert torch.equal(kc[:, 8:10], k) and torch.equal(vc[:, 8:10], v)
             from sash.kernels import paged_kv as pkv
-            kp = pkv.alloc_paged_pool(512, 4, 256, torch.float8_e4m3fn, 'cuda')
-            vp = pkv.alloc_paged_pool(512, 4, 256, torch.float8_e4m3fn, 'cuda')
-            pos0 = torch.tensor(0, device='cuda', dtype=torch.int32)
-            kf = torch.randn(512, 4, 256, device='cuda', dtype=torch.bfloat16).to(torch.float8_e4m3fn)
-            vf = torch.randn(512, 4, 256, device='cuda', dtype=torch.bfloat16).to(torch.float8_e4m3fn)
+            kp = pkv.alloc_paged_pool(512, 4, 256, torch.float8_e4m3fn, dev)
+            vp = pkv.alloc_paged_pool(512, 4, 256, torch.float8_e4m3fn, dev)
+            pos0 = torch.tensor(0, device=dev, dtype=torch.int32)
+            kf = torch.randn(512, 4, 256, device=dev, dtype=torch.bfloat16).to(torch.float8_e4m3fn)
+            vf = torch.randn(512, 4, 256, device=dev, dtype=torch.bfloat16).to(torch.float8_e4m3fn)
             pkv.paged_append(kp, pos0, kf)
             pkv.paged_append(vp, pos0, vf)
             if sm120_ready:
@@ -342,8 +357,8 @@ def main():
                 result['sm120_fmha_smoke'] = 'passed'
             else:
                 result['sm120_fmha_smoke'] = result['sm120_fmha']
-                if arch.is_rocm or capability >= (8, 9):
-                    q_pf8 = torch.randn(1, 16, 16, 256, device='cuda', dtype=torch.bfloat16)
+                if arch.is_rocm or arch.is_xpu or capability >= (8, 9):
+                    q_pf8 = torch.randn(1, 16, 16, 256, device=dev, dtype=torch.bfloat16)
                     for ns in (1, 2):
                         out_triton = pkv.fused_prefill_attn_fp8_paged(
                             q_pf8, kp, vp, 512, 256 ** -0.5,
@@ -351,10 +366,10 @@ def main():
                         )
                         assert torch.isfinite(out_triton).all()
                     result['paged_fp8_triton_prefill_smoke'] = 'passed'
-            qd_p = torch.randn(1, 4, 16, 256, device='cuda', dtype=torch.bfloat16)
+            qd_p = torch.randn(1, 4, 16, 256, device=dev, dtype=torch.bfloat16)
             assert torch.isfinite(pkv.fused_decode_attn_fp8_paged(
-                qd_p, kp, vp, torch.tensor([12], dtype=torch.int32, device='cuda'), 4, 256 ** -0.5)).all()
-            if (not is_rocm) and capability == (9, 0) and ATTENTION_BACKEND == 'fa3':
+                qd_p, kp, vp, torch.tensor([12], dtype=torch.int32, device=dev), 4, 256 ** -0.5)).all()
+            if (not is_rocm) and (not is_xpu) and capability == (9, 0) and ATTENTION_BACKEND == 'fa3':
                 kc_bf = torch.zeros(1, 512, 4, 256, device='cuda', dtype=torch.bfloat16)
                 vc_bf = torch.zeros(1, 512, 4, 256, device='cuda', dtype=torch.bfloat16)
                 k_new = torch.randn(1, 16, 4, 256, device='cuda', dtype=torch.bfloat16)
@@ -392,10 +407,10 @@ def main():
                 assert cos_f8 > 0.995, f'SM90 FP8 V_T decode cosine similarity too low: {cos_f8}'
                 result['sm90_fa3_kv_smoke'] = 'passed'
                 result['sm90_fp8_kv_smoke'] = f'passed (prefill_cos={cos_pf:.6f}, decode_cos={cos_f8:.6f})'
-            x = torch.randn(1, 16, 8, device='cuda', dtype=torch.bfloat16)
-            weight = torch.randn(16, 4, device='cuda', dtype=torch.bfloat16)
+            x = torch.randn(1, 16, 8, device=dev, dtype=torch.bfloat16)
+            weight = torch.randn(16, 4, device=dev, dtype=torch.bfloat16)
             assert torch.isfinite(causal_conv1d_fn(x, weight, activation='silu')).all()
-            torch.cuda.synchronize()
+            _db.synchronize(dev)
         result['gpu_smoke'] = 'passed'
     if args.verify_warmup:
         result['verify_warmup'] = _run_verify_warmup(_resolve_verify_model_path(args.model_path))

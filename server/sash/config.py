@@ -178,9 +178,9 @@ SETTINGS: tuple[Setting, ...] = (
     _s("SM90_FP8_NSPLIT", "int", None, HARDWARE,
        "SM90: split-KV count of FP8 decode attention. Default: from SM count.",
        "SM90 上 FP8 解码注意力的 split-KV 分块数，默认根据 SM 数量确定。", advanced=True),
-    _s("FUSED_DECODE_NSPLIT", "int", "32", HARDWARE,
-       "Split count of the fused T=4 decode attention (non-SM90).",
-       "非 SM90 架构上，融合 T=4 解码注意力的分块数。", advanced=True),
+    _s("FUSED_DECODE_NSPLIT", "int", None, HARDWARE,
+       "Split count of the fused T=4 decode attention (non-SM90). Default: 64 on Intel XPU, 32 otherwise.",
+       "非 SM90 架构上，融合 T=4 解码注意力的分块数；Intel XPU 默认 64，其他默认 32。", advanced=True),
     _s("UNIFIED_DECODE_GRAPH", "bool", None, HARDWARE,
        "Single CUDA graph per speculative step. Default: on for SM90.",
        "每个推测解码步骤使用单个 CUDA 图；SM90 默认启用。", advanced=True),
@@ -316,10 +316,12 @@ def _module_installed(name: str) -> bool:
 
 
 def recommended_backend() -> str:
-    """FA3 only builds for Hopper; ROCm and flash-attn-less installs fall back to portable."""
+    """FA3 only builds for Hopper; ROCm, Intel XPU, and flash-attn-less installs fall back to portable."""
     try:
         import torch
         if getattr(torch.version, "hip", None) is not None:
+            return "portable"
+        if not torch.cuda.is_available() and hasattr(torch, "xpu") and torch.xpu.is_available():
             return "portable"
         if torch.cuda.is_available() and torch.cuda.get_device_capability() != (9, 0):
             return "fa2" if _module_installed("flash_attn") else "portable"

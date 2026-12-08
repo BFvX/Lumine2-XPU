@@ -7,7 +7,11 @@ clamped to +/-448 by the existing quantizer and never produce these codes.
 import torch
 import triton
 import triton.language as tl
-from triton.language.target_info import cuda_capability_geq
+try:
+    from triton.language.target_info import cuda_capability_geq
+except ImportError:
+    def cuda_capability_geq(*_args, **_kwargs):
+        return False
 
 
 def require_finite_weights(w):
@@ -15,10 +19,15 @@ def require_finite_weights(w):
         raise ValueError("fp8_quant_w: weight tensor contains inf/NaN")
 
 
-if getattr(torch.version, "hip", None) is not None:
+_USE_PORTABLE_DQ = (
+    getattr(torch.version, "hip", None) is not None
+    or ((not torch.cuda.is_available()) and hasattr(torch, "xpu") and torch.xpu.is_available())
+)
+
+if _USE_PORTABLE_DQ:
     @triton.jit
     def _dq_e4m3_bf16(w):
-        """Portable e4m3 FP8 -> BF16 dequant for AMD ROCm/HIP Triton."""
+        """Portable e4m3 FP8 -> BF16 dequant for AMD ROCm/HIP and Intel XPU Triton."""
         return w.to(tl.bfloat16)
 else:
     @triton.jit

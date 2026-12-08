@@ -544,8 +544,8 @@ MODEL_PATH=/path/to/local/model MAX_LEN=131072 bash start.sh --port 8000
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">FUSED_<wbr>DECODE_<wbr>NSPLIT</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">int</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">32</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">非 SM90 架构上，融合 T=4 解码注意力的分块数。 <em>（高级）</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">非 SM90 架构上，融合 T=4 解码注意力的分块数；Intel XPU 默认 64，其他默认 32。 <em>（高级）</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">UNIFIED_<wbr>DECODE_<wbr>GRAPH</code></td>

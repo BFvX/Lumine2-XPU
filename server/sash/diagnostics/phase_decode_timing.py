@@ -6,6 +6,7 @@ is apportioned across tokens generated together by the speculative graph.
 """
 import torch
 
+from sash.kernels import device_backend as _db
 from sash.special_tokens import ACTION_START_ID, PHASE_CLOSE_IDS, STOP_IDS, THOUGHT_START_ID
 
 SPECIAL = {THOUGHT_START_ID, *PHASE_CLOSE_IDS}
@@ -13,17 +14,17 @@ SPECIAL = {THOUGHT_START_ID, *PHASE_CLOSE_IDS}
 
 def make_event_pool(size=513):
     pool = {
-        'start': torch.cuda.Event(enable_timing=True),
-        'end': torch.cuda.Event(enable_timing=True),
+        'start': _db.Event(enable_timing=True),
+        'end': _db.Event(enable_timing=True),
         'steps': [
-            (torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True))
+            (_db.Event(enable_timing=True), _db.Event(enable_timing=True))
             for _ in range(size)
         ],
     }
-    # Create CUDA handles once at model startup, outside all measured requests.
+    # Create GPU event handles once at model startup, outside all measured requests.
     for event in [pool['start'], pool['end']] + [e for pair in pool['steps'] for e in pair]:
         event.record()
-    torch.cuda.synchronize()
+    _db.synchronize()
     return pool
 
 
