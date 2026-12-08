@@ -45,7 +45,7 @@
 
 | 组件 | 操作系统 | Python | 硬件与运行环境 |
 |---|---|---|---|
-| **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04 或 WSL2），或[原生 Windows `x64`](server/docs/INSTALL.zh-CN.md#native-windows)（免编译） | 3.13 | NVIDIA **RTX 50 系（SM120）**、**H100（SM90）**或 **RTX 40 系（SM89）**；Linux/WSL2 需 CUDA **13.0 / 13.3**（原生 Windows 无需安装）；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
+| **服务端**（`server/`） | Linux `x86_64`（Ubuntu 22.04/24.04/26.04 或 WSL2），或[原生 Windows `x64`](server/docs/INSTALL.zh-CN.md#native-windows)（免编译） | 3.13 | NVIDIA **RTX 50 系（SM120）**、**H100（SM90）**或 **RTX 40 系（SM89）**（Linux/WSL2 需 CUDA **13.0 / 13.3**）；或 Linux `x86_64` **[Intel XPU](server/docs/INSTALL.zh-CN.md#intel-xpu)**（已在 **Arc Pro B70 32 GB / Xe2** 实测）；建议显存 ≥ 16 GB（推荐 24 GB 及以上）。 |
 | **客户端**（`client/`） | Windows 10 / 11；Linux 桌面（[实验性](client/docs/INSTALL.zh-CN.md#linux)） | 3.10+ | 已运行的 PC 游戏 + 可访问的推理服务（本机原生 Windows、WSL2 或 Linux，或远端 Linux 服务器）。 |
 
 **实时推理速度与显存占用**（每 200 ms 输入一帧新画面，常规动作需在 **200 ms** 内返回）：
@@ -55,6 +55,7 @@
 | **本地单卡 RTX 5090 D v2 (24 GB)** | 156 ms | 4.79× | 14.1 GB | 单卡同时部署游戏和模型，一边玩一边推理：平均 **136 ms**/步，**99.6%** 的操作在 200 ms 内响应 |
 | **远端单卡 H100 (TP=1)** | 100 ms | 5.55× | 14.2 GB | 本地玩游戏、远端部署模型推理：单步 **77–100 ms**（另加约 7 ms 网络延迟），全程流畅实时 |
 | **远端双卡 H100 (TP=2)** | 73 ms | 7.59× | 9.0 GB / 卡 | 本地玩游戏、远端双卡并行推理：单步 **69–73 ms**，**100%** 的操作在 200 ms 内响应 |
+| **远端单卡 Intel Arc Pro B70 (32 GB, XPU)** | 332 ms（720p）/ 212 ms（480p） | — | 21.6 GiB | 原生 BF16 权重 + XMX FlashAttention + 统一 `XPUGraph`（0 热身后 JIT）：720p **3.01 Hz**，客户端 `--frame-size` 降到 540p **4.12 Hz** / 480p **4.72 Hz** |
 
 <a id="quick-start"></a>
 
@@ -211,6 +212,24 @@ $env:MODEL_API_URL="http://192.168.1.10:8000/v1/chat/completions"
 
 </details>
 
+<a id="intel-xpu-server"></a>
+
+<details>
+<summary>可选：Intel XPU Linux 服务端（Arc / Battlemage，如 Arc Pro B70）</summary>
+
+在配备 Intel Arc / Battlemage 显卡的 Linux `x86_64` 主机上（已安装 Level-Zero 运行时、PyTorch XPU 与 `triton-xpu`），在 `Lumine2/server/` 目录完成配置并启动：
+
+```bash
+bash install_xpu.sh --model-path /path/to/Lumine2
+STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
+```
+
+- 自动路由到 `ATTENTION_BACKEND=portable`：预填充走 PyTorch 原生 XPU XMX FlashAttention，解码保持 128K 分页 FP8 KV Cache、Xe2 满占用 `decode_nsplit=64` 与统一 `XPUGraph` 捕获。
+- 在 ≥26 GiB 显存的 Intel XPU（如 **Arc Pro B70 32 GB**）上自动启用原生 BF16 主干/MTP/ViT 权重快路径（峰值显存 **21.6 GiB**），原生 720p 稳态延迟 **332 ms（3.01 Hz）**；客户端可按需传入 `--frame-size 960x540`（**4.12 Hz**）或 `--frame-size 854x480`（**4.72 Hz**）获得更高操控帧率。
+- 完整的 Python 3.13 / PyTorch XPU 依赖安装与验收命令见 [Intel XPU 安装指南](server/docs/INSTALL.zh-CN.md#intel-xpu)。
+
+</details>
+
 <details>
 <summary>可选：Linux 客户端（实验性）</summary>
 
@@ -316,6 +335,7 @@ Lumine2/
 │   ├── sash/                     服务端实现与定制内核
 │   ├── tests/                    单元、内核与服务端回归测试
 │   ├── install.sh
+│   ├── install_xpu.sh
 │   ├── start.sh
 │   └── LICENSE                   Apache 2.0
 └── client/                       Windows 与 Linux 游戏客户端

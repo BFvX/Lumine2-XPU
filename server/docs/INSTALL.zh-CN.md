@@ -271,6 +271,60 @@ python -m sash.server --host 127.0.0.1 --port 8000 --idle-reset-secs 3600
 
 Windows Client 负责采集游戏画面和发送键鼠输入。可在 **设置 → 系统 → 屏幕 → 显卡** 中为游戏可执行文件选择渲染显卡。游戏提供独立显卡设置或启动参数时，按需使用，并通过游戏的渲染日志或任务管理器的 **GPU 引擎** 列确认实际设备。
 
+<a id="intel-xpu"></a>
+
+### Intel XPU（Linux `x86_64`，Arc / Battlemage）
+
+Lumine 2 Server 支持 Linux `x86_64` 平台上的 Intel Arc / Battlemage 显卡（已在 **Intel Arc Pro B70 32 GB / Xe2** 实机验证），基于 PyTorch XPU、`triton-xpu` 与 `portable` 注意力后端运行，无需 CUDA Toolkit 或自定义 C++ 扩展编译。
+
+**前置条件**
+
+- Linux `x86_64`，已安装 Intel GPU 内核驱动（`xe`）及 Level-Zero 运行时（`libze_loader.so.1`），存在可用 `/dev/dri/renderD*` 设备。
+- 带开发头文件（`Python.h`）的 Python 3.13（通过 `uv python install 3.13` 安装会自动附带）。
+
+**1. 创建 Python 3.13 虚拟环境并安装 XPU 依赖**
+
+在 `Lumine2/server/` 目录执行：
+
+```bash
+uv python install 3.13
+uv venv --python 3.13 .venv
+
+# 安装 PyTorch XPU 与 triton-xpu（国内网络可替换为对应的 PyTorch XPU 镜像源）
+uv pip install --python .venv/bin/python   --index-url https://download.pytorch.org/whl/xpu   torch torchvision triton-xpu
+
+# 安装 SASH 运行依赖（triton-xpu 3.9+ 需 flash-linear-attention >= 0.6.1）
+uv pip install --python .venv/bin/python   "flash-linear-attention>=0.6.1" safetensors fastapi uvicorn orjson einops pillow
+
+# 固定 transformers 栈版本以匹配 SASH 的 Qwen2VLImageProcessor 接口
+uv pip install --python .venv/bin/python --no-deps   "transformers==5.14.1" "tokenizers==0.22.2" "huggingface-hub==1.24.0"
+
+# 可编辑方式安装 sash
+uv pip install --python .venv/bin/python --no-deps -e .
+```
+
+**2. 补齐 Level-Zero 头文件、执行 GPU 冒烟测试并保存 `launch.env`**
+
+```bash
+bash install_xpu.sh --model-path /path/to/Lumine2
+```
+
+`install_xpu.sh` 会在需要时自动在 `.venv/lib/` 建立 `libze_loader.so` 软链接，并在有 `apt-get` / `dpkg-deb` 时免 `sudo` 解包 `level_zero/ze_api.h` 到 `.venv/include/`，随后执行 `python -m sash.check_install --smoke` 并写入权限为 `0600` 的 `.install-cache/launch.env`。
+
+**3. 验证热身后零 JIT 编译并启动服务**
+
+```bash
+# 可选：验证预热已完整捕获全部 XPUGraph 且热身后 0 次新 Triton 编译
+STRICT_NO_POST_WARMUP_JIT=1 .venv/bin/python -m sash.check_install   --verify-warmup --model-path /path/to/Lumine2
+
+# 启动服务（若 8000 端口已被占用，可追加 PORT=8001）
+STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
+```
+
+- **多卡选卡：** 在执行 `install_xpu.sh` 或 `start.sh` 时传入 `ONEAPI_DEVICE_SELECTOR=level_zero:0`（`install_xpu.sh` 会自动写入 `launch.env` 持久化）。
+- **自动 XPU 调优策略：** `sash/config.py` 与 `sash/kernels/arch_profile.py` 会自动选择 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充（同时保留 128K 分页 FP8 KV Cache 与 Triton 分页解码注意力）、`decode_nsplit=64`（可用 `FUSED_DECODE_NSPLIT` 覆盖）及 `unified_decode_graph=True`（可用 `UNIFIED_DECODE_GRAPH=0` 覆盖）。在 ≥26 GiB 显存的 Intel XPU（如 Arc Pro B70 32 GB）上自动启用主干/MTP/ViT 原生 BF16 权重（峰值显存 **21.6 GiB**）以跑满 Xe2 XMX 算力；12–24 GiB 显存 Intel 显卡保持 FP8 权重以控制显存占用。
+- **Arc Pro B70（32 GB）实测稳态延迟（12 轮，热身后 0 JIT）：** `1280×720` **332 ms（3.01 Hz）**、`960×540` **243 ms（4.12 Hz）**、`854×480` **212 ms（4.72 Hz，客户端通过 `--frame-size` 指定）**。
+
 <a id="installer-notes"></a>
 
 <details>
@@ -295,7 +349,7 @@ Windows Client 负责采集游戏画面和发送键鼠输入。可在 **设置 �
 
 **后端选择**
 
-`sash/config.py` 在 Hopper SM90 上默认选择 `ATTENTION_BACKEND=fa3`，已安装 `flash_attn` 时在其他 GPU 上选择 `ATTENTION_BACKEND=fa2`，未安装 `flash_attn` 时（如原生 Windows）自动选择 `ATTENTION_BACKEND=portable`。`sash/kernels/attention_backend.py` 不会在显式指定的后端不可用时静默切换；Hopper 的 `flash_attn_3` 需按上面的命令单独安装。
+`sash/config.py` 在 Hopper SM90 上默认选择 `ATTENTION_BACKEND=fa3`，已安装 `flash_attn` 时在其他 NVIDIA GPU 上选择 `ATTENTION_BACKEND=fa2`，在 Intel XPU、AMD ROCm 或未安装 `flash_attn` 时（如原生 Windows）自动选择 `ATTENTION_BACKEND=portable`。`sash/kernels/attention_backend.py` 不会在显式指定的后端不可用时静默切换；Hopper 的 `flash_attn_3` 需按上面的命令单独安装。
 
 后端与内核开关见[配置附录 G](CONFIGURATION.zh-CN.md#hardware)。
 

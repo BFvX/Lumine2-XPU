@@ -271,6 +271,60 @@ Use the installed server environment and set `MODEL_PATH` as above. The selected
 
 The Windows client captures the game window or display and sends input. Set the game's rendering adapter in **Settings → System → Display → Graphics** for the game executable. If the game provides its own adapter setting or launcher option, use it as needed. Verify the actual renderer in the game's graphics log or in Task Manager's **GPU engine** column.
 
+<a id="intel-xpu"></a>
+
+### Intel XPU (Linux `x86_64`, Arc / Battlemage)
+
+Lumine 2 Server supports Intel Arc / Battlemage GPUs on Linux `x86_64` (tested on **Intel Arc Pro B70 32 GB / Xe2**) using PyTorch XPU, `triton-xpu`, and the portable attention backend — with no CUDA Toolkit or custom C++ extensions required.
+
+**Prerequisites**
+
+- Linux `x86_64` with the Intel GPU kernel driver (`xe`) and Level-Zero runtime (`libze_loader.so.1`) installed and a working `/dev/dri/renderD*` device.
+- Python 3.13 with development headers (`Python.h`, included automatically when provisioned via `uv python install 3.13`).
+
+**1. Create a Python 3.13 environment and install XPU dependencies**
+
+Run from `Lumine2/server/`:
+
+```bash
+uv python install 3.13
+uv venv --python 3.13 .venv
+
+# PyTorch XPU + triton-xpu (use a regional PyTorch XPU mirror if needed)
+uv pip install --python .venv/bin/python   --index-url https://download.pytorch.org/whl/xpu   torch torchvision triton-xpu
+
+# SASH runtime dependencies (flash-linear-attention >= 0.6.1 for triton-xpu 3.9+)
+uv pip install --python .venv/bin/python   "flash-linear-attention>=0.6.1" safetensors fastapi uvicorn orjson einops pillow
+
+# Pin transformers stack to match SASH's Qwen2VLImageProcessor API
+uv pip install --python .venv/bin/python --no-deps   "transformers==5.14.1" "tokenizers==0.22.2" "huggingface-hub==1.24.0"
+
+# Editable install of sash
+uv pip install --python .venv/bin/python --no-deps -e .
+```
+
+**2. Configure Level-Zero headers, run the GPU smoke test, and save `launch.env`**
+
+```bash
+bash install_xpu.sh --model-path /path/to/Lumine2
+```
+
+`install_xpu.sh` symlinks `libze_loader.so` into `.venv/lib/` if missing, unpacks `level_zero/ze_api.h` into `.venv/include/` without `sudo` when `apt-get` / `dpkg-deb` is available, runs `python -m sash.check_install --smoke`, and writes `.install-cache/launch.env` (`0600`).
+
+**3. Verify zero post-warmup JIT and start Server**
+
+```bash
+# Optional: verify warmup captures all XPUGraphs with 0 post-warmup Triton compiles
+STRICT_NO_POST_WARMUP_JIT=1 .venv/bin/python -m sash.check_install   --verify-warmup --model-path /path/to/Lumine2
+
+# Start Server (add PORT=8001 if port 8000 is already in use)
+STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
+```
+
+- **Multi-GPU selection:** Pass `ONEAPI_DEVICE_SELECTOR=level_zero:0` to `install_xpu.sh` or `start.sh` (`install_xpu.sh` persists it in `launch.env`).
+- **Automatic XPU tuning:** `sash/config.py` and `sash/kernels/arch_profile.py` automatically select `ATTENTION_BACKEND=portable`, PyTorch native XPU XMX FlashAttention prefill (keeping 128K paged FP8 KV storage and Triton paged decode attention), `decode_nsplit=64` (overridable via `FUSED_DECODE_NSPLIT`), and `unified_decode_graph=True` (overridable via `UNIFIED_DECODE_GRAPH=0`). On ≥26 GiB Intel XPUs (such as Arc Pro B70 32 GB), trunk, MTP, and ViT weights automatically stay in native BF16 (`21.6 GiB` peak VRAM) to leverage Xe2 XMX BF16 GEMM throughput; smaller 12–24 GiB Intel GPUs stay in FP8 weights.
+- **Measured Arc Pro B70 (32 GB) steady-state performance (12 turns, 0 post-warmup JIT):** `332 ms` @ `1280×720` (**3.01 Hz**), `243 ms` @ `960×540` (**4.12 Hz**), `212 ms` @ `854×480` (**4.72 Hz** via client `--frame-size`).
+
 <a id="installer-notes"></a>
 
 <details>
@@ -295,7 +349,7 @@ Bootstrap references: [uv installation](https://docs.astral.sh/uv/getting-starte
 
 **Backend selection**
 
-`sash/config.py` defaults to `ATTENTION_BACKEND=fa3` on Hopper SM90, `ATTENTION_BACKEND=fa2` on other GPUs when `flash_attn` is installed, and `ATTENTION_BACKEND=portable` automatically when `flash_attn` is absent (such as on native Windows). `sash/kernels/attention_backend.py` never silently falls back when an explicitly selected backend is unavailable; install Hopper's `flash_attn_3` separately with the command above.
+`sash/config.py` defaults to `ATTENTION_BACKEND=fa3` on Hopper SM90, `ATTENTION_BACKEND=fa2` on other NVIDIA GPUs when `flash_attn` is installed, and `ATTENTION_BACKEND=portable` automatically on Intel XPU, AMD ROCm, or when `flash_attn` is absent (such as on native Windows). `sash/kernels/attention_backend.py` never silently falls back when an explicitly selected backend is unavailable; install Hopper's `flash_attn_3` separately with the command above.
 
 See [appendix G](CONFIGURATION.md#hardware) for backend and kernel switches.
 

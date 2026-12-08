@@ -7,7 +7,7 @@ Real-time inference and an OpenAI-compatible API for Lumine 2, built on Qwen3.5-
 
 <a id="deployment"></a>
 
-**Requirements:** Linux / WSL2 or **Native Windows (`win_amd64`, zero C++ build)** · Python 3.13 · NVIDIA RTX 50-series (SM120) / H100 (SM90) / **RTX 40-series (SM89)**.
+**Requirements:** Linux / WSL2 or **Native Windows (`win_amd64`, zero C++ build)** · Python 3.13 · NVIDIA RTX 50-series (SM120) / H100 (SM90) / **RTX 40-series (SM89)** · **[Intel XPU (Linux `x86_64`, Arc / Battlemage)](docs/INSTALL.md#intel-xpu)**.
 
 <details>
 <summary>Deployment: native Windows, local WSL2, or a separate Linux server</summary>
@@ -19,6 +19,10 @@ Server runs on **Linux / WSL2** with compiled FlashAttention / `causal-conv1d` e
 - **RTX 40-series (SM89)** uses the GQA-packed paged-FP8 split-KV Triton prefill kernel (`fused_prefill_attn_fp8_paged`) directly on FP8 Tensor Cores.
 
 See the [native Windows installation steps](docs/INSTALL.md#native-windows) to install and test in PowerShell.
+
+### Intel XPU (Linux `x86_64`, Arc / Battlemage)
+
+Server also supports **Intel XPU** GPUs on Linux `x86_64` via `ATTENTION_BACKEND=portable`, PyTorch native XPU FlashAttention prefill, 128K paged FP8 KV storage, Triton Xe2 decode kernels (`decode_nsplit=64`), and unified `XPUGraph` capture (`server/install_xpu.sh`). On ≥26 GiB GPUs such as **Arc Pro B70 (32 GB)**, trunk, MTP, and ViT weights automatically run in native BF16 (`21.6 GiB` peak VRAM, **332 ms** steady-state @ 720p, **0** post-warmup JIT compiles). See the [Intel XPU installation guide](docs/INSTALL.md#intel-xpu).
 
 ### One Windows PC: Native Windows or WSL2
 
@@ -170,7 +174,8 @@ Use [Lumine2 Client](../client/README.md) for game interaction. For a custom int
 
 ```text
 server/
-├── install.sh           Environment and dependency setup
+├── install.sh           Environment and dependency setup (NVIDIA CUDA)
+├── install_xpu.sh       Environment verification and launch config (Intel XPU)
 ├── start.sh             Model loading and server startup
 ├── sash/
 │   ├── server.py        HTTP endpoints and sessions

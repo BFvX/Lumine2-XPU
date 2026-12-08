@@ -7,7 +7,7 @@
 
 <a id="deployment"></a>
 
-**运行环境：** Linux / WSL2 或 **原生 Windows（`win_amd64`，免编译）** · Python 3.13 · NVIDIA RTX 50 系（SM120）/ H100（SM90）/ **RTX 40 系（SM89）**。
+**运行环境：** Linux / WSL2 或 **原生 Windows（`win_amd64`，免编译）** · Python 3.13 · NVIDIA RTX 50 系（SM120）/ H100（SM90）/ **RTX 40 系（SM89）** · **[Intel XPU（Linux `x86_64`，Arc / Battlemage）](docs/INSTALL.zh-CN.md#intel-xpu)**。
 
 <details>
 <summary>部署说明：原生 Windows、同机 WSL2 与独立 Linux 服务器</summary>
@@ -19,6 +19,10 @@ Server 既可在 **Linux / WSL2** 中配合编译版 FlashAttention / `causal-co
 - **RTX 40 系（SM89）**：自动使用 GQA 打包的分页 FP8 split-KV Triton 预填充内核（`fused_prefill_attn_fp8_paged`），直接在 FP8 Tensor Core 上执行。
 
 PowerShell 一键安装与测试命令见[原生 Windows 安装与测试](docs/INSTALL.zh-CN.md#native-windows)。
+
+### Intel XPU（Linux `x86_64`，Arc / Battlemage）
+
+Server 同时支持 Linux `x86_64` 下的 **Intel XPU** 显卡：通过 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充、128K 分页 FP8 KV Cache、Xe2 优化 Triton 解码内核（`decode_nsplit=64`）以及统一 `XPUGraph` 捕获运行（配套 `server/install_xpu.sh`）。在 ≥26 GiB 显存的显卡（如 **Arc Pro B70 32 GB**）上自动启用原生 BF16 主干/MTP/ViT 权重（峰值显存 **21.6 GiB**、720p 稳态 **332 ms**、热身后 **0** 次 JIT 编译）。详见 [Intel XPU 安装指南](docs/INSTALL.zh-CN.md#intel-xpu)。
 
 ### 同一台 Windows 电脑：原生 Windows 或 WSL2
 
@@ -170,7 +174,8 @@ SASH 将上下文分成两个时间尺度：**情节历史**保存跨越数分�
 
 ```text
 server/
-├── install.sh           环境与依赖安装
+├── install.sh           环境与依赖安装（NVIDIA CUDA）
+├── install_xpu.sh       环境校验与启动配置保存（Intel XPU）
 ├── start.sh             模型加载与服务启动
 ├── sash/
 │   ├── server.py        HTTP 接口与会话管理
