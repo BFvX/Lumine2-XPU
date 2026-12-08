@@ -567,9 +567,9 @@ KV cache precision, attention backends and architecture-specific kernel switches
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">XPU_<wbr>WEIGHT_<wbr>DTYPE</code></td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code> | <code style="white-space: normal; overflow-wrap: anywhere;">int8_<wbr>hybrid</code> | <code style="white-space: normal; overflow-wrap: anywhere;">int8</code> | <code style="white-space: normal; overflow-wrap: anywhere;">bf16</code> | <code style="white-space: normal; overflow-wrap: anywhere;">fp8</code></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">auto</code> | <code style="white-space: normal; overflow-wrap: anywhere;">int8_<wbr>quarot</code> | <code style="white-space: normal; overflow-wrap: anywhere;">int8_<wbr>hybrid</code> | <code style="white-space: normal; overflow-wrap: anywhere;">int8</code> | <code style="white-space: normal; overflow-wrap: anywhere;">bf16</code> | <code style="white-space: normal; overflow-wrap: anywhere;">fp8</code></td>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">—</td>
-      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Intel XPU trunk/<wbr>MTP/<wbr>ViT weight format: auto, int8_<wbr>hybrid (INT8 trunk + BF16 down_<wbr>proj/<wbr>ViT), int8, bf16, or fp8. <em>(advanced)</em></td>
+      <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;">Intel XPU trunk/<wbr>MTP/<wbr>ViT weight format: auto, int8_<wbr>quarot (QuaRot rotated all-trunk INT8 + BF16 ViT), int8_<wbr>hybrid (INT8 trunk + BF16 down_<wbr>proj/<wbr>ViT), int8, bf16, or fp8. <em>(advanced)</em></td>
     </tr>
     <tr>
       <td valign="top" style="vertical-align: top; overflow-wrap: anywhere;"><code style="white-space: normal; overflow-wrap: anywhere;">GDN_<wbr>PREFILL_<wbr>GVA</code></td>

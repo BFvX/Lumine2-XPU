@@ -661,3 +661,155 @@ def int8_linear_bf16(
     orig = x_bf16.shape
     x_i8, sa = int8_quant_act_row(x_bf16)
     return int8_linear_from_i8(x_i8, sa, w_i8, sb, out_shape=orig)
+
+
+# ── QuaRot zero-calibration orthogonal rotation & fused Hadamard helpers ──────
+
+def _is_power_of_two(n: int) -> bool:
+    return n > 0 and (n & (n - 1)) == 0
+
+
+def can_use_quarot(hidden: int, local_inter: int, dn_dim: int, local_dn_val_heads: int = 32) -> bool:
+    """Return True when model dimensions support Kronecker Q + H128/H256 QuaRot."""
+    sub = int(round(hidden ** 0.5))
+    return (
+        sub * sub == hidden
+        and _is_power_of_two(sub)
+        and dn_dim == 128
+        and local_dn_val_heads >= 16
+        and _is_power_of_two(local_dn_val_heads)
+        and (local_inter % 256 == 0)
+    )
+
+
+def _sylvester_hadamard(size: int, device: str | torch.device, dtype: torch.dtype) -> torch.Tensor:
+    """Normalized symmetric Sylvester Hadamard matrix H_size / sqrt(size) (H^T = H, H^2 = I)."""
+    import math
+    assert _is_power_of_two(size), f"Hadamard size must be power of two, got {size}"
+    h = torch.ones((1, 1), dtype=torch.float32)
+    while h.shape[0] < size:
+        h = torch.cat([torch.cat([h, h], dim=1), torch.cat([h, -h], dim=1)], dim=0)
+    return (h / math.sqrt(size)).to(device=device, dtype=dtype).contiguous()
+
+
+def make_hadamard_matrix(size: int, seed: int = 2026, device: str | torch.device = "xpu") -> torch.Tensor:
+    """Deterministic randomized-sign orthogonal Hadamard H = diag(signs) @ H_size [size, size] bf16."""
+    g = torch.Generator(device="cpu").manual_seed(seed)
+    signs = (torch.randint(0, 2, (size,), generator=g, dtype=torch.float32) * 2.0 - 1.0)
+    h = _sylvester_hadamard(size, "cpu", torch.float32)
+    return (signs[:, None] * h).to(device=device, dtype=torch.bfloat16).contiguous()
+
+
+def make_kronecker_rotation(
+    dim: int, seed: int = 2026, device: str | torch.device = "xpu",
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Build factored Q = diag(signs) @ (H_sub (x) H_sub) for square power-of-2 dim (e.g. 4096=64^2)."""
+    sub = int(round(dim ** 0.5))
+    assert sub * sub == dim and _is_power_of_two(sub), f"dim must be square power of two, got {dim}"
+    g = torch.Generator(device="cpu").manual_seed(seed)
+    signs = (torch.randint(0, 2, (dim,), generator=g, dtype=torch.float32) * 2.0 - 1.0).to(device=device).contiguous()
+    h_sub = _sylvester_hadamard(sub, device=device, dtype=torch.float32)
+    return signs, h_sub
+
+
+def _apply_h_kronecker(x_f32: torch.Tensor, h_sub: torch.Tensor) -> torch.Tensor:
+    """Exact H_dim = H_sub (x) H_sub along last axis in two tiny [sub, sub] matmuls."""
+    sub = h_sub.shape[0]
+    m = x_f32.reshape(-1, sub, sub)
+    m = torch.matmul(m, h_sub)
+    m = torch.matmul(m.transpose(-1, -2), h_sub).transpose(-1, -2)
+    return m.reshape(x_f32.shape)
+
+
+def apply_Q_right(x: torch.Tensor, q_signs: torch.Tensor, q_h_sub: torch.Tensor) -> torch.Tensor:
+    """Compute x @ Q = (x * q_signs) @ H_dim along last axis (XPUGraph-safe, chunked for huge vocab)."""
+    orig_shape = x.shape
+    dim = orig_shape[-1]
+    x2d = x.reshape(-1, dim)
+    rows = x2d.shape[0]
+    if rows <= 32768:
+        out = _apply_h_kronecker(x2d.float() * q_signs[None, :], q_h_sub).to(x.dtype)
+        return out.reshape(orig_shape)
+    out = torch.empty_like(x2d)
+    for start in range(0, rows, 32768):
+        end = min(start + 32768, rows)
+        out[start:end] = _apply_h_kronecker(x2d[start:end].float() * q_signs[None, :], q_h_sub).to(x.dtype)
+    return out.reshape(orig_shape)
+
+
+def apply_QT_right(x: torch.Tensor, q_signs: torch.Tensor, q_h_sub: torch.Tensor) -> torch.Tensor:
+    """Exact inverse of apply_Q_right: x @ Q^T = (x @ H_dim) * q_signs (XPUGraph-safe)."""
+    orig_shape = x.shape
+    dim = orig_shape[-1]
+    x2d = x.reshape(-1, dim)
+    rows = x2d.shape[0]
+    if rows <= 32768:
+        out = (_apply_h_kronecker(x2d.float(), q_h_sub) * q_signs[None, :]).to(x.dtype)
+        return out.reshape(orig_shape)
+    out = torch.empty_like(x2d)
+    for start in range(0, rows, 32768):
+        end = min(start + 32768, rows)
+        out[start:end] = (_apply_h_kronecker(x2d[start:end].float(), q_h_sub) * q_signs[None, :]).to(x.dtype)
+    return out.reshape(orig_shape)
+
+
+def apply_QT_left(w: torch.Tensor, q_signs: torch.Tensor, q_h_sub: torch.Tensor) -> torch.Tensor:
+    """Compute Q^T @ W for output-projection weight matrices [HIDDEN, K] at load time."""
+    return apply_Q_right(w.t().contiguous(), q_signs, q_h_sub).t().contiguous()
+
+
+def apply_block_hadamard(x: torch.Tensor, had_t: torch.Tensor) -> torch.Tensor:
+    """Block-diagonal orthogonal rotation x @ H_B via native oneDNN XMX F.linear (XPUGraph-safe)."""
+    b = had_t.shape[0]
+    return torch.nn.functional.linear(x.reshape(-1, b), had_t).reshape(x.shape)
+
+
+@triton.jit(do_not_specialize=["stride_o_m", "stride_z_m"])
+def _fused_rms_norm_gated_had128_int8_kernel(
+    OUT_ptr, Z_ptr, NW_ptr, H_ptr, Q_ptr, S_ptr,
+    stride_o_m, stride_z_m,
+    HEADS: tl.constexpr, D: tl.constexpr, EPS: tl.constexpr,
+):
+    """Single-pass GDN RMSNorm + SiLU-gate + per-head H128 XMX rotation + per-row INT8 quant."""
+    row = tl.program_id(0)
+    hs = tl.arange(0, HEADS)[:, None]
+    ds = tl.arange(0, D)[None, :]
+    r64 = row.to(tl.int64)
+    o = tl.load(OUT_ptr + r64 * stride_o_m + hs * D + ds).to(tl.float32)
+    z = tl.load(Z_ptr + r64 * stride_z_m + hs * D + ds).to(tl.float32)
+    nw = tl.load(NW_ptr + tl.arange(0, D)).to(tl.float32)[None, :]
+    rms = tl.rsqrt(tl.sum(o * o, axis=1, keep_dims=True) / D + EPS)
+    g = (o * rms * nw) * (z * tl.sigmoid(z))
+    h_mat = tl.load(H_ptr + tl.arange(0, D)[:, None] * D + tl.arange(0, D)[None, :])
+    rot = tl.dot(g.to(tl.bfloat16), h_mat, out_dtype=tl.float32)
+    amax = tl.maximum(tl.max(tl.abs(rot)), 1e-12)
+    inv = 127.0 / amax
+    q = tl.clamp(tl.floor(rot * inv + 0.5), -127.0, 127.0).to(tl.int8)
+    tl.store(Q_ptr + r64 * (HEADS * D) + hs * D + ds, q)
+    tl.store(S_ptr + row, amax / 127.0)
+
+
+def fused_rms_norm_gated_had128_int8(
+    out: torch.Tensor, z: torch.Tensor, nw: torch.Tensor, had_128: torch.Tensor, eps: float = 1e-6,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Fused GDN RMSNorm + SiLU gate + H128 rotation + per-row INT8 quant -> ([M, H*D] int8, [M, 1] f32)."""
+    M, H, D = out.shape
+    assert D == 128 and had_128.shape == (128, 128)
+    q = torch.empty((M, H * D), dtype=torch.int8, device=out.device)
+    s = torch.empty((M, 1), dtype=torch.float32, device=out.device)
+    warps = 8 if M <= 16 else 4
+    _fused_rms_norm_gated_had128_int8_kernel[(M,)](
+        out, z, nw, had_128, q, s,
+        out.stride(0), z.stride(0),
+        HEADS=H, D=D, EPS=eps, num_warps=warps,
+    )
+    return q, s
+
+
+def fused_silu_mul_had_int8_scaled(
+    gu_i32: torch.Tensor, sa: torch.Tensor, sb: torch.Tensor, had_t: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Fused int32 gateup dequant + silu(gate)*up + oneDNN XMX block-Hadamard + per-row INT8 quant."""
+    act_bf = fused_silu_mul_bf16_scaled(gu_i32, sa, sb)
+    rot_bf = apply_block_hadamard(act_bf, had_t)
+    return int8_quant_act_row(rot_bf)

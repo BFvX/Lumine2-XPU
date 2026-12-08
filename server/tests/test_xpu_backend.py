@@ -393,6 +393,71 @@ class XPUConfigAndDispatchTests(unittest.TestCase):
         ref_full = phase_adaptive_draft_head(x4, full_i8, full_s, short_w, short_s, short_ids, phase)
         torch.testing.assert_close(out_g, ref_full, atol=0.0, rtol=0.0)
 
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_quarot_rotation_and_fused_hadamard_parity(self):
+        from sash.kernels import int8_xpu as i8
+
+        torch.manual_seed(23)
+        dev = "xpu"
+        self.assertTrue(i8.can_use_quarot(4096, 12288, 128, 32))
+        self.assertTrue(i8.can_use_quarot(1024, 3584, 128, 16))
+        self.assertFalse(i8.can_use_quarot(3072, 8192, 128, 16))
+
+        q_signs, q_h_sub = i8.make_kronecker_rotation(4096, seed=2026, device=dev)
+        x = torch.randn(3, 4096, device=dev, dtype=torch.bfloat16) * 0.5
+        x_rot = i8.apply_Q_right(x, q_signs, q_h_sub)
+        x_back = i8.apply_QT_right(x_rot, q_signs, q_h_sub)
+        torch.testing.assert_close(x_back.float(), x.float(), atol=2e-2, rtol=2e-2)
+
+        W_in = torch.randn(256, 4096, device=dev, dtype=torch.bfloat16) * 0.05
+        W_out = torch.randn(4096, 256, device=dev, dtype=torch.bfloat16) * 0.05
+        y_in_ref = torch.nn.functional.linear(x, W_in)
+        y_in_rot = torch.nn.functional.linear(x_rot, i8.apply_Q_right(W_in, q_signs, q_h_sub))
+        torch.testing.assert_close(y_in_rot.float(), y_in_ref.float(), atol=5e-2, rtol=5e-2)
+        h_mid = torch.randn(3, 256, device=dev, dtype=torch.bfloat16) * 0.5
+        y_out_ref = i8.apply_Q_right(torch.nn.functional.linear(h_mid, W_out), q_signs, q_h_sub)
+        y_out_rot = torch.nn.functional.linear(h_mid, i8.apply_QT_left(W_out, q_signs, q_h_sub))
+        torch.testing.assert_close(y_out_rot.float(), y_out_ref.float(), atol=5e-2, rtol=5e-2)
+
+        had_128 = i8.make_hadamard_matrix(128, seed=2026, device=dev)
+        for M in (4, 17):
+            o = torch.randn(M, 32, 128, device=dev, dtype=torch.bfloat16) * 0.5
+            z = torch.randn(M, 32, 128, device=dev, dtype=torch.bfloat16) * 0.5
+            nw = torch.randn(128, device=dev, dtype=torch.bfloat16) * 0.1 + 1.0
+            q_i8, s_a = i8.fused_rms_norm_gated_had128_int8(o, z, nw, had_128)
+            of = o.float()
+            g_ref = of * torch.rsqrt((of * of).mean(dim=-1, keepdim=True) + 1e-6) * nw.float() * torch.nn.functional.silu(z.float())
+            rot_ref = (g_ref.to(torch.bfloat16) @ had_128).float().reshape(M, -1)
+            cos = torch.nn.functional.cosine_similarity((q_i8.float() * s_a).flatten(), rot_ref.flatten(), dim=0).item()
+            self.assertGreater(cos, 0.999)
+
+        had_256_t = i8.make_hadamard_matrix(256, seed=2027, device=dev).t().contiguous()
+        W_dn = torch.randn(512, 1024, device=dev, dtype=torch.bfloat16) * 0.05
+        W_dn_i8, W_dn_s = i8.int8_quant_w(i8.apply_block_hadamard(W_dn, had_256_t))
+        gu_raw = torch.randint(-4000, 4000, (4, 2048), dtype=torch.int32, device=dev)
+        sa = torch.rand(4, 1, dtype=torch.float32, device=dev) * 0.01
+        sb = torch.rand(1, 2048, dtype=torch.float32, device=dev) * 0.01
+        y_ref = torch.nn.functional.linear(i8.fused_silu_mul_bf16_scaled(gu_raw, sa, sb), W_dn)
+        act_i8, act_s = i8.fused_silu_mul_had_int8_scaled(gu_raw, sa, sb, had_256_t)
+        y_got = i8.int8_epilogue_scale(i8.int8_mm_raw(act_i8, W_dn_i8), act_s, W_dn_s)
+        cos_dn = torch.nn.functional.cosine_similarity(y_got.float().flatten(), y_ref.float().flatten(), dim=0).item()
+        self.assertGreater(cos_dn, 0.999)
+
+        s = db.Stream(dev)
+        with db.stream_ctx(s):
+            for _ in range(3):
+                _a, _s = i8.fused_silu_mul_had_int8_scaled(gu_raw, sa, sb, had_256_t)
+                _ = i8.int8_epilogue_scale(i8.int8_mm_raw(_a, W_dn_i8), _s, W_dn_s)
+        db.synchronize(dev)
+        g = db.Graph(dev)
+        with db.graph_ctx(g, stream=s):
+            _a, _s = i8.fused_silu_mul_had_int8_scaled(gu_raw, sa, sb, had_256_t)
+            out_g = i8.int8_epilogue_scale(i8.int8_mm_raw(_a, W_dn_i8), _s, W_dn_s)
+        g.replay()
+        db.synchronize(dev)
+        torch.testing.assert_close(out_g.float(), y_got.float(), atol=0.0, rtol=0.0)
+
 
 if __name__ == "__main__":
     unittest.main()

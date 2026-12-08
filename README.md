@@ -55,7 +55,7 @@
 | **Local 1× RTX 5090 D v2 (24 GB)** | 156 ms | 4.79× | 14.1 GB | Game and model on one GPU, playing while inferring: **136 ms** avg per step, **99.6%** of actions respond within 200 ms |
 | **Remote 1× H100 (TP=1)** | 100 ms | 5.55× | 14.2 GB | Game on PC, model deployed remotely: **77–100 ms** per step (+~7 ms network), smooth real-time play |
 | **Remote 2× H100 (TP=2)** | 73 ms | 7.59× | 9.0 GB / GPU | Game on PC, model across 2 remote GPUs: **69–73 ms** per step, **100%** of actions respond within 200 ms |
-| **Remote 1× Intel Arc Pro B70 (32 GB, XPU)** | 291 ms (720p) / 192 ms (540p) | — | 16.3 GiB | Native Xe2 W8A8 INT8 hybrid (`torch._int_mm` + INT8 `lm_head`/draft heads + BF16 `down_proj`/ViT) + shift-register conv1d + XMX FlashAttention + unified `XPUGraph` (0 post-warmup JIT): **3.44 Hz** @ 720p, **5.20 Hz** @ 540p, **5.42 Hz** @ 480p (`--frame-size`, 100% <200 ms); **25.2 ms/step** reasoning decode |
+| **Remote 1× Intel Arc Pro B70 (32 GB, XPU)** | 278 ms (720p) / 159 ms (480p) | — | 14.6 GiB | Native Xe2 W8A8 **INT8 QuaRot** (zero-calibration orthogonal `Q` + H128/H256 all-trunk `torch._int_mm` + BF16 ViT) + XMX FlashAttention + unified `XPUGraph` (0 post-warmup JIT): **3.59 Hz** @ 720p, **5.08 Hz** @ 540p (**197 ms**), **6.31 Hz** @ 480p (100% <180 ms); **23.1 ms/step** reasoning decode; lower KL than FP8 |
 
 <a id="quick-start"></a>
 
@@ -225,7 +225,7 @@ STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
 - Automatically selects `ATTENTION_BACKEND=portable` with PyTorch native XPU XMX FlashAttention prefill, 128K paged FP8 KV storage, `decode_nsplit=64`, and unified `XPUGraph` decode.
-- Automatically enables **W8A8 INT8 hybrid** (`XPU_WEIGHT_DTYPE=int8_hybrid` on ≥20 GiB XPUs, full `int8` on <20 GiB; overridable to `bf16` / `int8` / `fp8`): trunk attention/GDN/gateup & MTP run on native Xe2 INT8 XMX (`torch._int_mm`) along with per-channel INT8 `lm_head` / draft / sparse grammar heads, while `down_proj` and ViT stay in BF16 with XPU-tuned RoPE/GELU kernels for lossless visual precision and lower KL divergence than FP8 (`16.3 GiB` peak VRAM on Arc Pro B70). Achieves **291 ms** steady-state latency at 720p (**3.44 Hz**) and **25.2 ms/step** reasoning decode; pass `--frame-size 960x540` (**192 ms / 5.20 Hz**) or `--frame-size 854x480` (**184 ms / 5.42 Hz**, 100% <200 ms) on the client for full 5 Hz cadence.
+- Automatically enables **W8A8 INT8 QuaRot** (`XPU_WEIGHT_DTYPE=int8_quarot` default on Intel XPUs; overridable to `int8_hybrid` / `int8` / `bf16` / `fp8`): applies a zero-calibration Kronecker orthogonal residual rotation `Q` + H128/H256 Hadamard transforms so all 32 trunk layers (including `down_proj`), `lm_head`, draft heads, and sparse grammar head run on native Xe2 INT8 XMX (`torch._int_mm`) while ViT stays in BF16 (`14.6 GiB` live VRAM on Arc Pro B70, with 12.5× lower Action KL and 2.3× lower Thought KL than FP8 across unseen scenes). Achieves **278 ms** steady-state latency at 720p (**3.59 Hz**, 3-step `252 ms` / 4-step `283 ms`) and **23.1 ms/step** reasoning decode; pass `--frame-size 960x540` (**197 ms / 5.08 Hz**, 3-step `172 ms` / 4-step `201 ms`) or `--frame-size 854x480` (**159 ms / 6.31 Hz**, 100% <180 ms) on the client for smooth 5–6 Hz real-time play.
 - See the [Intel XPU installation guide](server/docs/INSTALL.md#intel-xpu) for full Python 3.13 / PyTorch XPU dependency setup and verification commands.
 
 </details>

@@ -22,7 +22,7 @@ See the [native Windows installation steps](docs/INSTALL.md#native-windows) to i
 
 ### Intel XPU (Linux `x86_64`, Arc / Battlemage)
 
-Server also supports **Intel XPU** GPUs on Linux `x86_64` via `ATTENTION_BACKEND=portable`, PyTorch native XPU FlashAttention prefill, 128K paged FP8 KV storage, Triton Xe2 decode kernels (`decode_nsplit=64`), native Xe2 W8A8 INT8 (`torch._int_mm`) fused kernels (`XPU_WEIGHT_DTYPE=int8_hybrid` default on ≥20 GiB GPUs, keeping `down_proj` and ViT in BF16), and unified `XPUGraph` capture (`server/install_xpu.sh`). On **Arc Pro B70 (32 GB)**, this reaches **291 ms** steady-state @ 720p (**3.44 Hz**), **192 ms** @ 540p (**5.20 Hz**), **184 ms** @ 480p (**5.42 Hz**), **25.2 ms/step** reasoning decode, `16.3 GiB` peak VRAM, and **0** post-warmup JIT compiles. See the [Intel XPU installation guide](docs/INSTALL.md#intel-xpu).
+Server also supports **Intel XPU** GPUs on Linux `x86_64` via `ATTENTION_BACKEND=portable`, PyTorch native XPU FlashAttention prefill, 128K paged FP8 KV storage, Triton Xe2 decode kernels (`decode_nsplit=64`), native Xe2 W8A8 **INT8 QuaRot** (`XPU_WEIGHT_DTYPE=int8_quarot` default: zero-calibration orthogonal `Q` + H128/H256 all-trunk `torch._int_mm` + BF16 ViT), and unified `XPUGraph` capture (`server/install_xpu.sh`). On **Arc Pro B70 (32 GB)**, this reaches **278 ms** steady-state @ 720p (**3.59 Hz**, 3-step `252 ms` / 4-step `283 ms`), **197 ms** @ 540p (**5.08 Hz**, 3-step `172 ms` / 4-step `201 ms`), **159 ms** @ 480p (**6.31 Hz**, 100% <180 ms), **23.1 ms/step** reasoning decode, `14.6 GiB` live VRAM, and **0** post-warmup JIT compiles. See the [Intel XPU installation guide](docs/INSTALL.md#intel-xpu).
 
 ### One Windows PC: Native Windows or WSL2
 

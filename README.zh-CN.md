@@ -55,7 +55,7 @@
 | **本地单卡 RTX 5090 D v2 (24 GB)** | 156 ms | 4.79× | 14.1 GB | 单卡同时部署游戏和模型，一边玩一边推理：平均 **136 ms**/步，**99.6%** 的操作在 200 ms 内响应 |
 | **远端单卡 H100 (TP=1)** | 100 ms | 5.55× | 14.2 GB | 本地玩游戏、远端部署模型推理：单步 **77–100 ms**（另加约 7 ms 网络延迟），全程流畅实时 |
 | **远端双卡 H100 (TP=2)** | 73 ms | 7.59× | 9.0 GB / 卡 | 本地玩游戏、远端双卡并行推理：单步 **69–73 ms**，**100%** 的操作在 200 ms 内响应 |
-| **远端单卡 Intel Arc Pro B70 (32 GB, XPU)** | 291 ms（720p）/ 192 ms（540p） | — | 16.3 GiB | 原生 Xe2 W8A8 INT8 混合精度（`torch._int_mm` + INT8 `lm_head`/草稿头 + BF16 `down_proj`/ViT）+ 移位寄存器 conv1d + XMX FlashAttention + 统一 `XPUGraph`（0 热身后 JIT）：720p **3.44 Hz**，540p **5.20 Hz**，480p **5.42 Hz**（100% <200 ms）；思考步 **25.2 ms/step** |
+| **远端单卡 Intel Arc Pro B70 (32 GB, XPU)** | 278 ms（720p）/ 159 ms（480p） | — | 14.6 GiB | 原生 Xe2 W8A8 **INT8 QuaRot**（免校准全局正交旋转 `Q` + H128/H256 全主干 `torch._int_mm` + BF16 ViT）+ XMX FlashAttention + 统一 `XPUGraph`（0 热身后 JIT）：720p **3.59 Hz**，540p **5.08 Hz（197 ms）**，480p **6.31 Hz**（100% <180 ms）；思考步 **23.1 ms/step**；KL 精度优于 FP8 |
 
 <a id="quick-start"></a>
 
@@ -225,7 +225,7 @@ STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
 - 自动路由到 `ATTENTION_BACKEND=portable`：预填充走 PyTorch 原生 XPU XMX FlashAttention，解码保持 128K 分页 FP8 KV Cache、Xe2 满占用 `decode_nsplit=64` 与统一 `XPUGraph` 捕获。
-- 自动启用 **原生 Xe2 W8A8 INT8 混合精度**（≥20 GiB 显存默认 `XPU_WEIGHT_DTYPE=int8_hybrid`，<20 GiB 默认全量 `int8`，也支持手动指定 `bf16` / `int8` / `fp8`）：主干注意力/GDN/gateup 与 MTP 走 Xe2 原生 INT8 XMX（`torch._int_mm`），同时 `lm_head`/草稿头/稀疏动作语法头升级为逐通道 INT8，仅将对异常值最敏感的 `down_proj` 与 ViT 保持 BF16（配合 XPU 专用 RoPE/GELU 内核与移位寄存器 conv1d，无损视觉特征，KL 散度进一步低于 FP8，Arc Pro B70 峰值显存仅 **16.3 GiB**）。原生 720p 稳态延迟 **291 ms（3.44 Hz）**、思考步 **25.2 ms/step**；客户端传入 `--frame-size 960x540`（**192 ms / 5.20 Hz**）或 `--frame-size 854x480`（**184 ms / 5.42 Hz**，100% <200 ms）即可突破 5 Hz 节奏。
+- 自动启用 **原生 Xe2 W8A8 INT8 QuaRot**（默认 `XPU_WEIGHT_DTYPE=int8_quarot`，也支持手动指定 `int8_hybrid` / `int8` / `bf16` / `fp8`）：通过零校准 Kronecker 全局残差正交旋转 `Q` 与 H128/H256 阿达玛变换消除激活异常值，使全部 32 层主干（含 `down_proj`）、`lm_head`、草稿头与稀疏语法头全部走 Xe2 原生 INT8 XMX（`torch._int_mm`），ViT 保持原生 BF16（Arc Pro B70 实时显存仅 **14.6 GiB**，多场景实测 Action KL 比官方 FP8 低 12.5 倍、Thought KL 低 2.3 倍）。原生 720p 稳态延迟 **278 ms（3.59 Hz**，3 步 `252 ms` / 4 步 `283 ms`）、思考步 **23.1 ms/step**；客户端传入 `--frame-size 960x540`（**197 ms / 5.08 Hz**，3 步 `172 ms` / 4 步 `201 ms`）或 `--frame-size 854x480`（**159 ms / 6.31 Hz**，100% <180 ms）即可轻松 5–6 Hz 实时游玩。
 - 完整的 Python 3.13 / PyTorch XPU 依赖安装与验收命令见 [Intel XPU 安装指南](server/docs/INSTALL.zh-CN.md#intel-xpu)。
 
 </details>
