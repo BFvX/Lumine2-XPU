@@ -143,3 +143,89 @@ def make_pinned_zeros(*shape, dtype=None, device=None) -> torch.Tensor:
         return torch.zeros(*shape, dtype=dtype, pin_memory=True)
     except RuntimeError:
         return torch.zeros(*shape, dtype=dtype)
+
+
+class XpuIdleCooldownNudge:
+    """Debounced 2-shot XPU micro-wakeup after inference stops.
+
+    Intel Arc / Battlemage (xe driver + PUNIT firmware) can enter gt-c6 sleep
+    right as a heavy burst ends, freezing reported pkg temp / cur_freq at their
+    peak values and keeping the blower fan stuck at high RPM until a subsequent
+    XPU command wakes GT. Issuing two tiny non-blocking reads (at +4s and +12s
+    after the last request) refreshes firmware telemetry so clocks and fan ramp
+    down cleanly, then stays completely dormant until the next request.
+    """
+
+    def __init__(self, delays: tuple[float, ...] = (4.0, 12.0)):
+        import threading
+        self._delays = tuple(sorted(d for d in delays if d > 0))
+        self._cond = threading.Condition()
+        self._armed = False
+        self._stage = 0
+        self._gen = 0
+        self._last_activity = 0.0
+        self._thread: threading.Thread | None = None
+        self._stop = False
+        self._nudge_fn = None
+
+    def schedule(self, nudge_fn) -> None:
+        import threading, time
+        if not self._delays:
+            return
+        with self._cond:
+            self._nudge_fn = nudge_fn
+            self._last_activity = time.monotonic()
+            self._gen += 1
+            was_armed = self._armed
+            was_past_first = self._stage > 0
+            self._armed = True
+            if self._thread is None or not self._thread.is_alive():
+                self._stop = False
+                self._thread = threading.Thread(
+                    target=self._run, name="xpu-idle-nudge", daemon=True,
+                )
+                self._thread.start()
+            elif not was_armed or was_past_first:
+                self._cond.notify()
+
+    def stop(self) -> None:
+        with self._cond:
+            self._stop = True
+            self._armed = False
+            self._cond.notify_all()
+
+    def _run(self) -> None:
+        import time
+        while True:
+            with self._cond:
+                while not self._armed and not self._stop:
+                    self._cond.wait()
+                if self._stop:
+                    return
+                self._stage = 0
+                seen_gen = self._gen
+                while self._armed and not self._stop and self._stage < len(self._delays):
+                    if self._gen != seen_gen:
+                        self._stage = 0
+                        seen_gen = self._gen
+                    target = self._last_activity + self._delays[self._stage]
+                    rem = target - time.monotonic()
+                    if rem > 0:
+                        self._cond.wait(timeout=rem)
+                        continue
+                    fn = self._nudge_fn
+                    self._stage += 1
+                    self._cond.release()
+                    try:
+                        if fn is not None:
+                            fn()
+                    except Exception:
+                        pass
+                    finally:
+                        self._cond.acquire()
+                    if self._gen != seen_gen:
+                        self._stage = 0
+                        seen_gen = self._gen
+                    elif self._stage >= len(self._delays):
+                        self._armed = False
+                        self._stage = 0

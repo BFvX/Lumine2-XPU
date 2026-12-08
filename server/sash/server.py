@@ -328,6 +328,38 @@ _context_compact_pool = concurrent.futures.ThreadPoolExecutor(max_workers=1, thr
 _predecoded_tls = threading.local()
 
 
+
+from sash.kernels.device_backend import XpuIdleCooldownNudge as _XpuIdleCooldownNudge
+
+_xpu_idle_nudge = _XpuIdleCooldownNudge()
+_is_xpu_server_cached: bool | None = None
+
+
+def _nudge_xpu_telemetry_nonblocking() -> None:
+    ex = _executor
+    if ex is None or _request_slot_lock.locked():
+        return
+    if not _inference_lock.acquire(blocking=False):
+        return
+    try:
+        kv_seq = getattr(ex, "kv_seq", None)
+        if kv_seq is not None:
+            _ = kv_seq.item()
+    except Exception:
+        pass
+    finally:
+        _inference_lock.release()
+
+
+def _schedule_xpu_idle_nudge() -> None:
+    global _is_xpu_server_cached
+    if _is_xpu_server_cached is None:
+        from sash.kernels import device_backend as _db
+        _is_xpu_server_cached = bool(_db.is_xpu_device(None))
+    if not _is_xpu_server_cached:
+        return
+    _xpu_idle_nudge.schedule(_nudge_xpu_telemetry_nonblocking)
+
 def _cuda_sync() -> None:
     """Synchronize active GPU (CUDA/ROCm or Intel XPU) when available (safe in CPU-only unit tests)."""
     from sash.kernels import device_backend as _db
@@ -2084,6 +2116,7 @@ async def chat_completions(request: Request):
                 finally:
                     if _request_slot_lock.locked():
                         _request_slot_lock.release()
+                    _schedule_xpu_idle_nudge()
 
             return StreamingResponse(
                 _stream_chat_async(),
@@ -2272,6 +2305,7 @@ async def chat_completions(request: Request):
     finally:
         if _request_slot_lock.locked():
             _request_slot_lock.release()
+        _schedule_xpu_idle_nudge()
 
     response_body = {
         "id":      cid,

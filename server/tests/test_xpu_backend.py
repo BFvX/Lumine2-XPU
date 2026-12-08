@@ -589,6 +589,30 @@ class XPUConfigAndDispatchTests(unittest.TestCase):
             triton.compile = orig_compile
         self.assertEqual(compiles, [], f"Unexpected post-warmup Triton compiles: {compiles}")
 
+    def test_xpu_idle_cooldown_nudge_debounce_and_dormancy(self):
+        import time
+        from sash.kernels.device_backend import XpuIdleCooldownNudge
+
+        calls: list[float] = []
+        nudger = XpuIdleCooldownNudge(delays=(0.04, 0.09))
+        try:
+            # Rapid activity pushes the deadline forward so no nudge fires mid-burst.
+            for _ in range(4):
+                nudger.schedule(lambda: calls.append(time.monotonic()))
+                time.sleep(0.015)
+            self.assertEqual(len(calls), 0)
+            # After burst stops, exactly 2 nudges fire and then worker goes dormant.
+            time.sleep(0.18)
+            self.assertEqual(len(calls), 2)
+            time.sleep(0.08)
+            self.assertEqual(len(calls), 2)
+            # A subsequent burst re-arms and fires 2 more nudges cleanly.
+            nudger.schedule(lambda: calls.append(time.monotonic()))
+            time.sleep(0.15)
+            self.assertEqual(len(calls), 4)
+        finally:
+            nudger.stop()
+
 
 if __name__ == "__main__":
     unittest.main()
