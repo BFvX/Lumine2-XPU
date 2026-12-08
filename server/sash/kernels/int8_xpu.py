@@ -16,6 +16,19 @@ import triton.language as tl
 _INT8_MAX = 127.0
 
 
+def _as_2d_inner_contig(x: torch.Tensor) -> torch.Tensor:
+    """Return a 2D view [M, D] whose last dimension is contiguous (stride(-1) == 1)."""
+    x2d = x.reshape(-1, x.shape[-1])
+    return x2d if x2d.stride(-1) == 1 else x2d.contiguous()
+
+
+def _as_3d_inner_contig(x: torch.Tensor) -> torch.Tensor:
+    """Return a 3D view [M, H, D] whose last two dimensions are contiguous."""
+    if x.stride(-1) == 1 and x.stride(-2) == x.shape[-1]:
+        return x
+    return x.contiguous()
+
+
 def int8_quant_w(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-output-channel symmetric INT8 weight quantization.
 
@@ -78,7 +91,7 @@ def _int8_quant_act_row_kernel(
 
 def int8_quant_act_row(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-row dynamic symmetric INT8 activation quantization -> ([M, D] int8, [M, 1] f32)."""
-    x2d = x.reshape(-1, x.shape[-1])
+    x2d = _as_2d_inner_contig(x)
     M, D = x2d.shape
     q = torch.empty((M, D), dtype=torch.int8, device=x.device)
     s = torch.empty((M, 1), dtype=torch.float32, device=x.device)
@@ -112,6 +125,7 @@ def int8_epilogue_scale(
     raw_i32: torch.Tensor, sa: torch.Tensor, sb: torch.Tensor,
 ) -> torch.Tensor:
     """Fused int32 * sa[M,1] * sb[1,N] -> bf16 [M, N] without fp32 intermediates."""
+    raw_i32 = _as_2d_inner_contig(raw_i32)
     M, N = raw_i32.shape
     out = torch.empty((M, N), dtype=torch.bfloat16, device=raw_i32.device)
     block_n = min(1024, triton.next_power_of_2(N))
@@ -153,6 +167,7 @@ def int8_epilogue_scale_bias(
     gelu: bool = False,
 ) -> torch.Tensor:
     """Fused int32 * sa * sb + bias (+ optional tanh GELU) -> bf16 [M, N]."""
+    raw_i32 = _as_2d_inner_contig(raw_i32)
     M, N = raw_i32.shape
     out = torch.empty((M, N), dtype=torch.bfloat16, device=raw_i32.device)
     block_n = min(1024, triton.next_power_of_2(N))
@@ -187,8 +202,10 @@ def int8_epilogue_add_bias_(
     x: torch.Tensor, raw_i32: torch.Tensor, sa: torch.Tensor, sb: torch.Tensor, bias: torch.Tensor,
 ) -> None:
     """In-place x += raw_i32 * sa * sb + bias (bf16)."""
+    raw_i32 = _as_2d_inner_contig(raw_i32)
     M, N = raw_i32.shape
     x2d = x.reshape(M, N)
+    assert x2d.stride(-1) == 1, "int8_epilogue_add_bias_ requires contiguous last dim on in-place x"
     block_n = min(1024, triton.next_power_of_2(N))
     _int8_epilogue_add_bias_inplace_kernel[(M, triton.cdiv(N, block_n))](
         x2d, raw_i32, sa, sb, bias, x2d.stride(0), raw_i32.stride(0),
@@ -221,7 +238,7 @@ def fused_rms_norm_int8(
     x: torch.Tensor, w: torch.Tensor, eps: float = 1e-6,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Single-pass GemmaRMSNorm + per-row INT8 quant -> ([M, D] int8, [M, 1] f32)."""
-    x2d = x.reshape(-1, x.shape[-1])
+    x2d = _as_2d_inner_contig(x)
     M, D = x2d.shape
     q = torch.empty((M, D), dtype=torch.int8, device=x.device)
     s = torch.empty((M, 1), dtype=torch.float32, device=x.device)
@@ -265,7 +282,8 @@ def fused_add_rms_norm_int8(
     """Single-pass x += r (bf16) + GemmaRMSNorm + per-row INT8 quant."""
     D = x.shape[-1]
     x2d = x.reshape(-1, D)
-    r2d = r.reshape(-1, D)
+    assert x2d.stride(-1) == 1, "fused_add_rms_norm_int8 requires contiguous last dim on in-place x"
+    r2d = _as_2d_inner_contig(r)
     M = x2d.shape[0]
     q = torch.empty((M, D), dtype=torch.int8, device=x.device)
     s = torch.empty((M, 1), dtype=torch.float32, device=x.device)
@@ -313,6 +331,8 @@ def fused_add_rms_norm_int8_scaled(
     """Single-pass x += raw_i32 * sa * sb + GemmaRMSNorm + per-row INT8 quant."""
     D = x.shape[-1]
     x2d = x.reshape(-1, D)
+    assert x2d.stride(-1) == 1, "fused_add_rms_norm_int8_scaled requires contiguous last dim on in-place x"
+    raw_i32 = _as_2d_inner_contig(raw_i32)
     M = x2d.shape[0]
     q = torch.empty((M, D), dtype=torch.int8, device=x.device)
     s = torch.empty((M, 1), dtype=torch.float32, device=x.device)
@@ -358,6 +378,8 @@ def fused_add_gemma_rms_norm_int8_scaled_bf16(
     orig = x.shape
     D = orig[-1]
     x2d = x.reshape(-1, D)
+    assert x2d.stride(-1) == 1, "fused_add_gemma_rms_norm_int8_scaled_bf16 requires contiguous last dim on in-place x"
+    raw_i32 = _as_2d_inner_contig(raw_i32)
     M = x2d.shape[0]
     out = torch.empty((M, D), dtype=torch.bfloat16, device=x.device)
     block = triton.next_power_of_2(D)
@@ -437,6 +459,7 @@ def fused_silu_mul_bf16_scaled(
     gu_i32: torch.Tensor, sa: torch.Tensor, sb: torch.Tensor,
 ) -> torch.Tensor:
     """Single-pass int32 gateup dequant + silu(gate)*up -> bf16 [M, INTER]."""
+    gu_i32 = _as_2d_inner_contig(gu_i32)
     M, N2 = gu_i32.shape
     inter = N2 // 2
     out = torch.empty((M, inter), dtype=torch.bfloat16, device=gu_i32.device)
@@ -452,6 +475,7 @@ def fused_silu_mul_int8_scaled(
     gu_i32: torch.Tensor, sa: torch.Tensor, sb: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused int32 gateup dequant + silu(gate)*up + per-row INT8 quant -> ([M, INTER] int8, [M, 1] f32)."""
+    gu_i32 = _as_2d_inner_contig(gu_i32)
     M, N2 = gu_i32.shape
     inter = N2 // 2
     q = torch.empty((M, inter), dtype=torch.int8, device=gu_i32.device)
@@ -488,8 +512,8 @@ def fused_sigmoid_mul_int8(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Single-pass out * sigmoid(gate) + per-row INT8 quant -> ([M, D] int8, [M, 1] f32)."""
     D = out.shape[-1]
-    o2d = out.reshape(-1, D)
-    g2d = gate.reshape(-1, D)
+    o2d = _as_2d_inner_contig(out)
+    g2d = _as_2d_inner_contig(gate)
     M = o2d.shape[0]
     q = torch.empty((M, D), dtype=torch.int8, device=out.device)
     s = torch.empty((M, 1), dtype=torch.float32, device=out.device)
@@ -530,6 +554,8 @@ def fused_rms_norm_gated_int8(
     out: torch.Tensor, z: torch.Tensor, w: torch.Tensor, eps: float = 1e-6,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-head RMSNorm(out)*w*silu(z) + per-token INT8 quant -> ([tokens, H*D] int8, [tokens, 1] f32)."""
+    out = _as_3d_inner_contig(out)
+    z = _as_3d_inner_contig(z)
     tokens, H, D = out.shape
     q = torch.empty((tokens, H * D), dtype=torch.int8, device=out.device)
     s = torch.empty((tokens, 1), dtype=torch.float32, device=out.device)
@@ -571,7 +597,7 @@ def fused_layer_norm_int8(
     x: torch.Tensor, w: torch.Tensor, b: torch.Tensor, eps: float = 1e-6,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Single-pass LayerNorm + per-row INT8 quant -> ([M, D] int8, [M, 1] f32) for ViT."""
-    x2d = x.reshape(-1, x.shape[-1])
+    x2d = _as_2d_inner_contig(x)
     M, D = x2d.shape
     q = torch.empty((M, D), dtype=torch.int8, device=x.device)
     s = torch.empty((M, 1), dtype=torch.float32, device=x.device)
@@ -626,6 +652,7 @@ def fused_bias_gelu_int8_scaled(
     raw_i32: torch.Tensor, sa: torch.Tensor, sb: torch.Tensor, bias: torch.Tensor,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Single-pass ViT fc1 int32 dequant + bias + tanh-GELU + per-row INT8 quant."""
+    raw_i32 = _as_2d_inner_contig(raw_i32)
     M, N = raw_i32.shape
     q = torch.empty((M, N), dtype=torch.int8, device=raw_i32.device)
     s = torch.empty((M, 1), dtype=torch.float32, device=raw_i32.device)
@@ -639,7 +666,7 @@ def fused_bias_gelu_int8_scaled(
 
 def int8_mm_raw(x_i8: torch.Tensor, w_i8: torch.Tensor) -> torch.Tensor:
     """Native XPU INT8xINT8 -> int32 matmul (x_i8 [M, K], w_i8 [N, K] -> [M, N] int32)."""
-    return torch._int_mm(x_i8, w_i8.t())
+    return torch._int_mm(_as_2d_inner_contig(x_i8), w_i8.t())
 
 
 def int8_linear_from_i8(
@@ -647,7 +674,7 @@ def int8_linear_from_i8(
     out_shape: tuple[int, ...] | None = None,
 ) -> torch.Tensor:
     """INT8xINT8 matmul + fused epilogue scale -> BF16."""
-    raw = torch._int_mm(x_i8, w_i8.t())
+    raw = torch._int_mm(_as_2d_inner_contig(x_i8), w_i8.t())
     out = int8_epilogue_scale(raw, sa, sb)
     if out_shape is not None:
         return out.reshape(*out_shape[:-1], w_i8.shape[0])
@@ -793,6 +820,8 @@ def fused_rms_norm_gated_had128_int8(
     out: torch.Tensor, z: torch.Tensor, nw: torch.Tensor, had_128: torch.Tensor, eps: float = 1e-6,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Fused GDN RMSNorm + SiLU gate + H128 rotation + per-row INT8 quant -> ([M, H*D] int8, [M, 1] f32)."""
+    out = _as_3d_inner_contig(out)
+    z = _as_3d_inner_contig(z)
     M, H, D = out.shape
     assert D == 128 and had_128.shape == (128, 128)
     q = torch.empty((M, H * D), dtype=torch.int8, device=out.device)

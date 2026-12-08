@@ -211,8 +211,8 @@ def scale_target(logits, tokens, state, reasoning_temperature, action_temperatur
                     filter_bf16_top_p_(scaled, logits.bfloat16(), phases, reasoning_top_p,
                                        workspace=ws, action_top_p=1.0)
                 else:
-                    if (_TOP_P_IMPL == 'segmented' and scaled.dtype == torch.float32
-                            and scaled.shape[-1] > 4096):
+                    if (_TOP_P_IMPL == 'segmented' and scaled.is_cuda
+                            and scaled.dtype == torch.float32 and scaled.shape[-1] > 4096):
                         from sash.kernels.phase_segmented_sort import sort_reasoning_rows
                         ordered, indices = sort_reasoning_rows(scaled, phases)
                     else:

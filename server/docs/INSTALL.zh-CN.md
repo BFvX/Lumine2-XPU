@@ -282,11 +282,14 @@ Lumine 2 Server 支持 Linux `x86_64` 平台上的 Intel Arc / Battlemage 显卡
 - Linux `x86_64`，已安装 Intel GPU 内核驱动（`xe`）及 Level-Zero 运行时（`libze_loader.so.1`），存在可用 `/dev/dri/renderD*` 设备。
 - 带开发头文件（`Python.h`）的 Python 3.13（通过 `uv python install 3.13` 安装会自动附带）。
 
-**1. 创建 Python 3.13 虚拟环境并安装 XPU 依赖**
+**1. 克隆 Intel XPU 分支并安装 Python 3.13 / XPU 依赖**
 
-在 `Lumine2/server/` 目录执行：
+在合入上游主仓库之前，Intel XPU 支持（`install_xpu.sh`、`int8_quarot`、分块 KV 预填充）位于 `feat/intel-xpu` 分支：
 
 ```bash
+git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2.git
+cd Lumine2/server
+
 uv python install 3.13
 uv venv --python 3.13 .venv
 
@@ -322,8 +325,12 @@ STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
 - **多卡选卡：** 在执行 `install_xpu.sh` 或 `start.sh` 时传入 `ONEAPI_DEVICE_SELECTOR=level_zero:0`（`install_xpu.sh` 会自动写入 `launch.env` 持久化）。
-- **自动 XPU 调优与权重精度（`XPU_WEIGHT_DTYPE`）：** `sash/config.py` 与 `sash/kernels/arch_profile.py` 会自动选择 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充（同时保留 128K 分页 FP8 KV Cache 与 Triton 分页解码注意力）、`decode_nsplit=64`（可用 `FUSED_DECODE_NSPLIT` 覆盖）及 `unified_decode_graph=True`（可用 `UNIFIED_DECODE_GRAPH=0` 覆盖）。权重格式方面，`XPU_WEIGHT_DTYPE=auto` 在 Intel XPU 上默认选择 **`int8_quarot`**：通过零校准 Kronecker 全局残差正交旋转 `Q` 与 H128/H256 阿达玛变换消除激活异常值，使全部 32 层主干（含 `down_proj`）、`lm_head`、草稿头与稀疏语法头全部走 Xe2 原生 INT8 XMX（`torch._int_mm`），ViT 保持原生 BF16 并搭配 XPU 专用 RoPE/GELU 与移位寄存器 GDN conv1d（Arc Pro B70 实时显存仅 **14.6 GiB**，16 GB 显卡亦可装下；多场景实测 Action KL 比官方 FP8 低 12.5 倍、Thought KL 低 2.3 倍）。亦可手动指定 `XPU_WEIGHT_DTYPE=int8_hybrid`（16.3 GiB）、`int8`、`bf16`（21.6 GiB）或 `fp8`。
-- **Arc Pro B70（32 GB）实测稳态延迟（12 轮，默认 `int8_quarot`，实时显存 14.6 GiB，热身后 0 JIT）：** `1280×720` **278 ms（3.59 Hz**，3 步 `252 ms` / 4 步 `283 ms`）、`960×540` **197 ms（5.08 Hz**，3 步 `172 ms` / 4 步 `201 ms`）、`854×480` **159 ms（6.31 Hz**，3 步 `153 ms` / 4 步 `174 ms`，100% <180 ms，客户端通过 `--frame-size` 指定），思考步（2-hop 248K 全词表头）**23.1 ms/step**。
+- **自动 XPU 调优与权重精度（`XPU_WEIGHT_DTYPE`）：** `sash/config.py` 与 `sash/kernels/arch_profile.py` 会自动选择 `ATTENTION_BACKEND=portable`、XPU 分块 KV 分页 FP8 XMX FlashAttention 预填充（128K 相比未分块 SDPA 提速 ~9.5×）、连续访存 Xe2 分页 FP8 解码注意力（`decode_nsplit=64`，110K–128K 提速 ~4.1×，可用 `FUSED_DECODE_NSPLIT` 覆盖）及 `unified_decode_graph=True`（可用 `UNIFIED_DECODE_GRAPH=0` 覆盖）。权重格式方面，`XPU_WEIGHT_DTYPE=auto` 在 Intel XPU 上默认选择 **`int8_quarot`**：通过零校准 Kronecker 全局残差正交旋转 `Q` 与 H128/H256 阿达玛变换消除激活异常值，使全部 32 层主干（含 `down_proj`）、`lm_head`、草稿头与稀疏语法头全部走 Xe2 原生 INT8 XMX（`torch._int_mm`），ViT 保持原生 BF16（`eps=1e-6`）并搭配 XPU 专用 RoPE/GELU 与移位寄存器 GDN conv1d（Arc Pro B70 至 128K 峰值显存仅 **14.6 GiB**，16 GB 显卡亦可装下；多场景实测 Action / Thought KL 均优于官方 FP8）。亦可手动指定 `XPU_WEIGHT_DTYPE=int8_hybrid`（16.3 GiB）、`int8`、`bf16`（21.6 GiB）或 `fp8`。
+- **Arc Pro B70（32 GB）实测性能（默认 `int8_quarot`，至 128K 峰值显存 `14.6 GiB`，热身后 0 JIT）：**
+  - **120 帧默认满上下文窗口（`ACTION_WINDOW_FRAMES=120`）：** `1280×720` **451 ms**（`~110K KV`，3 步 `449 ms` / 4 步 `483 ms`）、`960×540` **285 ms**（`~65K KV`，**3.51 Hz**）、`854×480` **211 ms**（`~52K KV`，**4.73 Hz**，3 步 `199 ms` / 4 步 `224 ms`）；**128K 上限（`~130K KV`）**下分别为 **523 ms**（720p）、**395 ms**（540p）、**295 ms**（480p），较未分块 XPU SDPA（>2.5 s）提速约 **4.9×**。
+  - **12 轮短会话（`6K–12K KV`）：** 720p **244 ms**（GPU，3 步 `235 ms` / 4 步 `261 ms`）、540p **184 ms**（HTTP，**5.43 Hz**；GPU `170 ms`）、480p **145 ms**（HTTP，**6.92 Hz**，100% <167 ms）。
+  - **实战 5–6 Hz 实时游玩推荐配置：** 客户端 `--frame-size 854x480` + 服务端 `ACTION_WINDOW_FRAMES=60`（`~26K KV`，**178 ms / 5.62 Hz**，3 步 `167 ms` / 4 步 `190 ms`），或 `--frame-size 960x540` + `ACTION_WINDOW_FRAMES=30`（`~16K KV`，**200 ms / 5.00 Hz**）。
+  - **思考步（2-hop 248K 全词表头）：** `23.1 ms/step`（`10K KV`，`74.8 tok/s`）、`27.6 ms/step`（`52K`）、`29.3 ms/step`（`65K`）、`34.2 ms/step`（`110K`）、`36.2 ms/step`（`128K`）。
 
 <a id="installer-notes"></a>
 

@@ -22,7 +22,7 @@ PowerShell 一键安装与测试命令见[原生 Windows 安装与测试](docs/I
 
 ### Intel XPU（Linux `x86_64`，Arc / Battlemage）
 
-Server 同时支持 Linux `x86_64` 下的 **Intel XPU** 显卡：通过 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充、128K 分页 FP8 KV Cache、Xe2 优化 Triton 解码内核（`decode_nsplit=64`）、原生 Xe2 W8A8 **INT8 QuaRot**（默认 `XPU_WEIGHT_DTYPE=int8_quarot`：免校准正交旋转 `Q` + H128/H256 全主干 `torch._int_mm` + BF16 ViT）以及统一 `XPUGraph` 捕获运行（配套 `server/install_xpu.sh`）。在 **Arc Pro B70（32 GB）** 上实测 720p 稳态 **278 ms（3.59 Hz**，3 步 `252 ms` / 4 步 `283 ms`）、540p **197 ms（5.08 Hz**，3 步 `172 ms` / 4 步 `201 ms`）、480p **159 ms（6.31 Hz**，100% <180 ms）、思考步 **23.1 ms/step**，实时显存仅 **14.6 GiB**、热身后 **0** 次 JIT 编译。详见 [Intel XPU 安装指南](docs/INSTALL.zh-CN.md#intel-xpu)。
+Server 同时支持 Linux `x86_64` 下的 **Intel XPU** 显卡：通过 `ATTENTION_BACKEND=portable`、XPU 分块 KV 分页 FP8 XMX FlashAttention 预填充（128K 提速 ~9.5×）、连续访存 Xe2 分页 FP8 解码内核（`decode_nsplit=64`，110K–128K 提速 ~4.1×）、原生 Xe2 W8A8 **INT8 QuaRot**（默认 `XPU_WEIGHT_DTYPE=int8_quarot`：免校准正交旋转 `Q` + H128/H256 全主干 `torch._int_mm` + BF16 ViT）以及统一 `XPUGraph` 捕获运行（配套 `server/install_xpu.sh`）。在 **Arc Pro B70（32 GB）** 上（至 128K 峰值显存仅 **14.6 GiB**，热身后 **0** 次 JIT 编译）：120 帧默认满窗实测 720p **451 ms**（`~110K KV`）、540p **285 ms**（`~65K KV`）、480p **211 ms**（`~52K KV`，3 步 `199 ms`），128K 上限为 **523 / 395 / 295 ms**；12 轮短会话（`6K–12K KV`）为 720p **244 ms**（GPU）、540p **184 ms** / 480p **145 ms**（HTTP）；实战 5–6 Hz 窗口推荐 480p + `ACTION_WINDOW_FRAMES=60`（**178 ms**）或 540p + `ACTION_WINDOW_FRAMES=30`（**200 ms**）；思考步（2-hop）为 **23.1–36.2 ms/step**（10K–128K）。详见 [Intel XPU 安装指南](docs/INSTALL.zh-CN.md#intel-xpu)。
 
 ### 同一台 Windows 电脑：原生 Windows 或 WSL2
 

@@ -55,7 +55,7 @@
 | **Local 1× RTX 5090 D v2 (24 GB)** | 156 ms | 4.79× | 14.1 GB | Game and model on one GPU, playing while inferring: **136 ms** avg per step, **99.6%** of actions respond within 200 ms |
 | **Remote 1× H100 (TP=1)** | 100 ms | 5.55× | 14.2 GB | Game on PC, model deployed remotely: **77–100 ms** per step (+~7 ms network), smooth real-time play |
 | **Remote 2× H100 (TP=2)** | 73 ms | 7.59× | 9.0 GB / GPU | Game on PC, model across 2 remote GPUs: **69–73 ms** per step, **100%** of actions respond within 200 ms |
-| **Remote 1× Intel Arc Pro B70 (32 GB, XPU)** | 278 ms (720p) / 159 ms (480p) | — | 14.6 GiB | Native Xe2 W8A8 **INT8 QuaRot** (zero-calibration orthogonal `Q` + H128/H256 all-trunk `torch._int_mm` + BF16 ViT) + XMX FlashAttention + unified `XPUGraph` (0 post-warmup JIT): **3.59 Hz** @ 720p, **5.08 Hz** @ 540p (**197 ms**), **6.31 Hz** @ 480p (100% <180 ms); **23.1 ms/step** reasoning decode; lower KL than FP8 |
+| **Remote 1× Intel Arc Pro B70 (32 GB, XPU)** | 451 ms (720p, 120f/~110K) / 211 ms (480p, 120f/~52K) | — | 14.6 GiB | Native Xe2 W8A8 **INT8 QuaRot** + split-KV XMX FlashAttention prefill + coalesced Xe2 paged-FP8 decode + unified `XPUGraph` (0 post-warmup JIT): 120-frame default window **451 ms** @ 720p / **285 ms** @ 540p / **211 ms** @ 480p (128K cap: 523 / 395 / 295 ms); real-time 5–6 Hz play via `ACTION_WINDOW_FRAMES=60` @ 480p (**178 ms**, 5.6 Hz) or `30` @ 540p (**200 ms**, 5.0 Hz); short-session 12-turn HTTP **184 ms** @ 540p / **145 ms** @ 480p (GPU **244 ms** @ 720p); reasoning decode **23.1–36.2 ms/step** (10K–128K) |
 
 <a id="quick-start"></a>
 
@@ -217,15 +217,18 @@ Replace `192.168.1.10:8000` with your server’s reachable address and port. See
 <details>
 <summary>Optional: Intel XPU Linux server (Arc / Battlemage, e.g. Arc Pro B70)</summary>
 
-On a Linux `x86_64` host with an Intel Arc / Battlemage GPU (Level-Zero runtime + PyTorch XPU + `triton-xpu`), configure and start Server from `Lumine2/server/`:
+On a Linux `x86_64` host with an Intel Arc / Battlemage GPU (Level-Zero runtime + PyTorch XPU + `triton-xpu`), clone the `feat/intel-xpu` branch (until Intel XPU support is merged upstream), then configure and start Server from `Lumine2/server/`:
 
 ```bash
+git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2.git
+cd Lumine2/server
 bash install_xpu.sh --model-path /path/to/Lumine2
 STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
-- Automatically selects `ATTENTION_BACKEND=portable` with PyTorch native XPU XMX FlashAttention prefill, 128K paged FP8 KV storage, `decode_nsplit=64`, and unified `XPUGraph` decode.
-- Automatically enables **W8A8 INT8 QuaRot** (`XPU_WEIGHT_DTYPE=int8_quarot` default on Intel XPUs; overridable to `int8_hybrid` / `int8` / `bf16` / `fp8`): applies a zero-calibration Kronecker orthogonal residual rotation `Q` + H128/H256 Hadamard transforms so all 32 trunk layers (including `down_proj`), `lm_head`, draft heads, and sparse grammar head run on native Xe2 INT8 XMX (`torch._int_mm`) while ViT stays in BF16 (`14.6 GiB` live VRAM on Arc Pro B70, with 12.5× lower Action KL and 2.3× lower Thought KL than FP8 across unseen scenes). Achieves **278 ms** steady-state latency at 720p (**3.59 Hz**, 3-step `252 ms` / 4-step `283 ms`) and **23.1 ms/step** reasoning decode; pass `--frame-size 960x540` (**197 ms / 5.08 Hz**, 3-step `172 ms` / 4-step `201 ms`) or `--frame-size 854x480` (**159 ms / 6.31 Hz**, 100% <180 ms) on the client for smooth 5–6 Hz real-time play.
+- Automatically selects `ATTENTION_BACKEND=portable` with XPU split-KV paged-FP8 XMX FlashAttention prefill (~9.5× faster than unsplit SDPA at 128K), coalesced Xe2 paged-FP8 decode (`decode_nsplit=64`, ~4.1× faster at 110K–128K), and unified `XPUGraph` decode.
+- Automatically enables **W8A8 INT8 QuaRot** (`XPU_WEIGHT_DTYPE=int8_quarot` default on Intel XPUs; overridable to `int8_hybrid` / `int8` / `bf16` / `fp8`): zero-calibration Kronecker orthogonal residual rotation `Q` + H128/H256 Hadamard transforms keep all 32 trunk layers (including `down_proj`), `lm_head`, draft heads, and sparse grammar head on native Xe2 INT8 XMX (`torch._int_mm`) while ViT stays in BF16 (`14.6 GiB` peak VRAM on Arc Pro B70 up to 128K, with lower Action & Thought KL than FP8 across unseen scenes).
+- **Arc Pro B70 measured latencies (0 post-warmup JIT):** 120-frame default window — **451 ms** @ 720p (`~110K KV`), **285 ms** @ 540p (`~65K KV`), **211 ms** @ 480p (`~52K KV`, 3-step `199 ms`); 128K cap — **523 / 395 / 295 ms** (down from >2.5 s unsplit). Short-session (12 turns, `6K–12K KV`): **244 ms** @ 720p (GPU), **184 ms** @ 540p / **145 ms** @ 480p (HTTP). For steady 5–6 Hz real-time play on B70, combine client `--frame-size 854x480` with `ACTION_WINDOW_FRAMES=60` (**178 ms / 5.6 Hz**) or `--frame-size 960x540` with `ACTION_WINDOW_FRAMES=30` (**200 ms / 5.0 Hz**). Reasoning 2-hop decode: **23.1 ms/step** (10K) to **34.2–36.2 ms/step** (110K–128K).
 - See the [Intel XPU installation guide](server/docs/INSTALL.md#intel-xpu) for full Python 3.13 / PyTorch XPU dependency setup and verification commands.
 
 </details>

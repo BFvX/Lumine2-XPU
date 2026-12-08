@@ -282,7 +282,8 @@ def _kv_attn_reduce_kernel(
 _SDPA_PATH_CACHE: dict[tuple[int, torch.dtype, int, bool], str] = {}
 
 
-def _probe_sdpa_path(device: torch.device, dtype: torch.dtype, dim: int, is_gqa: bool) -> str:
+def _probe_sdpa_path(device: torch.device | str, dtype: torch.dtype, dim: int, is_gqa: bool) -> str:
+    device = torch.device(device)
     key = (device.type, device.index or 0, dtype, dim, is_gqa)
     cached = _SDPA_PATH_CACHE.get(key)
     if cached is not None:

@@ -458,6 +458,137 @@ class XPUConfigAndDispatchTests(unittest.TestCase):
         db.synchronize(dev)
         torch.testing.assert_close(out_g.float(), y_got.float(), atol=0.0, rtol=0.0)
 
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_int8_noncontiguous_slice_parity(self):
+        from sash.kernels import int8_xpu as i8
+
+        torch.manual_seed(31)
+        dev = "xpu"
+        full = torch.randn(5, 1024, device=dev, dtype=torch.bfloat16) * 0.5
+        sliced = full[:, ::2]  # shape [5, 512], stride(-1) == 2 != 1
+        self.assertEqual(sliced.stride(-1), 2)
+        contig = sliced.contiguous()
+
+        q_s, sc_s = i8.int8_quant_act_row(sliced)
+        q_c, sc_c = i8.int8_quant_act_row(contig)
+        torch.testing.assert_close(q_s, q_c, atol=0, rtol=0)
+        torch.testing.assert_close(sc_s, sc_c, atol=0.0, rtol=0.0)
+
+        W = torch.randn(256, 512, device=dev, dtype=torch.bfloat16) * 0.05
+        w_i8, w_s = i8.int8_quant_w(W)
+        y_s = i8.int8_linear_bf16(sliced, w_i8, w_s)
+        y_c = i8.int8_linear_bf16(contig, w_i8, w_s)
+        torch.testing.assert_close(y_s, y_c, atol=0.0, rtol=0.0)
+
+        nw = torch.randn(512, device=dev, dtype=torch.bfloat16) * 0.1
+        nb = torch.randn(512, device=dev, dtype=torch.bfloat16) * 0.1
+        rn_s, rns_s = i8.fused_rms_norm_int8(sliced, nw)
+        rn_c, rns_c = i8.fused_rms_norm_int8(contig, nw)
+        torch.testing.assert_close(rn_s, rn_c, atol=0, rtol=0)
+        torch.testing.assert_close(rns_s, rns_c, atol=0.0, rtol=0.0)
+
+        ln_s, lns_s = i8.fused_layer_norm_int8(sliced, nw, nb)
+        ln_c, lns_c = i8.fused_layer_norm_int8(contig, nw, nb)
+        torch.testing.assert_close(ln_s, ln_c, atol=0, rtol=0)
+        torch.testing.assert_close(lns_s, lns_c, atol=0.0, rtol=0.0)
+
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_phase_top_p_segmented_fallback(self):
+        import sash.kernels.phase_temperature as pt
+
+        torch.manual_seed(37)
+        dev = "xpu"
+        logits = torch.randn(4, 8192, device=dev, dtype=torch.float32)
+        tokens = torch.tensor([10, 20, 30, 40], device=dev, dtype=torch.long)
+        initial = torch.tensor(True, device=dev, dtype=torch.bool)
+        action_ids = torch.arange(0, 64, device=dev, dtype=torch.long)
+
+        orig_impl = pt._TOP_P_IMPL
+        try:
+            pt._TOP_P_IMPL = "segmented"
+            out_seg, ph_seg = pt.scale_target(
+                logits, tokens, initial, 1.0, 1.0,
+                reasoning_top_p=0.95, action_top_p=0.99, action_token_ids=action_ids,
+            )
+            pt._TOP_P_IMPL = "pytorch"
+            out_pt, ph_pt = pt.scale_target(
+                logits, tokens, initial, 1.0, 1.0,
+                reasoning_top_p=0.95, action_top_p=0.99, action_token_ids=action_ids,
+            )
+            torch.testing.assert_close(out_seg, out_pt, atol=0.0, rtol=0.0)
+            torch.testing.assert_close(ph_seg, ph_pt)
+        finally:
+            pt._TOP_P_IMPL = orig_impl
+
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_vit_bf16_layernorm_eps_is_1e6(self):
+        from pathlib import Path
+        engine_src = (Path(__file__).resolve().parent.parent / "sash" / "engine.py").read_text(encoding="utf-8")
+        # Every F.layer_norm in engine.py's ViT path must pass eps=1e-6 (matching Qwen3.5 checkpoint).
+        ln_lines = [line.strip() for line in engine_src.splitlines() if "F.layer_norm(" in line]
+        self.assertGreaterEqual(len(ln_lines), 3)
+        for line in ln_lines:
+            self.assertIn("eps=1e-6", line, f"Missing eps=1e-6 in: {line}")
+        # Verify eps=1e-6 vs default 1e-5 matters on low-variance ViT patches (e.g., uniform dark sky).
+        x = torch.full((4, 1152), 1.0, device="xpu", dtype=torch.bfloat16)
+        x[:, 0] += 0.01
+        w = torch.ones(1152, device="xpu", dtype=torch.bfloat16)
+        b = torch.zeros(1152, device="xpu", dtype=torch.bfloat16)
+        y_1e6 = torch.nn.functional.layer_norm(x, [1152], w, b, eps=1e-6)
+        y_1e5 = torch.nn.functional.layer_norm(x, [1152], w, b)
+        self.assertGreater((y_1e6.float() - y_1e5.float()).abs().max().item(), 1.0)
+
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_split_prefill_fp8_paged_parity_and_zero_extra_jit(self):
+        import triton
+        from sash.kernels import paged_kv as pkv
+        from sash.kernels.attention_portable import _sdpa_flash_prefill
+
+        torch.manual_seed(41)
+        dev = "xpu"
+        QH, KH, D, MAX_LK = 16, 4, 256, 16384
+        kc = pkv.alloc_paged_pool(MAX_LK, KH, D, torch.float8_e4m3fn, dev)
+        vc = pkv.alloc_paged_pool(MAX_LK, KH, D, torch.float8_e4m3fn, dev)
+        kc.copy_((torch.randn(kc.shape, device=dev, dtype=torch.bfloat16) * 0.2).to(torch.float8_e4m3fn))
+        vc.copy_((torch.randn(vc.shape, device=dev, dtype=torch.bfloat16) * 0.2).to(torch.float8_e4m3fn))
+        scratch = (
+            torch.empty(KH * MAX_LK * D, dtype=torch.bfloat16, device=dev),
+            torch.empty(KH * MAX_LK * D, dtype=torch.bfloat16, device=dev),
+        )
+
+        # Warmup mirror of PagedFP8Backend.warmup_attn_splits
+        q_w = torch.zeros((1, 17, QH, D), dtype=torch.bfloat16, device=dev)
+        pkv.xpu_split_prefill_attn_fp8_paged(q_w, kc, vc, 17, scratch=scratch)
+        pkv.xpu_split_prefill_attn_fp8_paged(q_w, kc, vc, 64, scratch=scratch, nsplit=1)
+        pkv.xpu_split_prefill_attn_fp8_paged(q_w, kc, vc, 512, scratch=scratch, nsplit=2)
+        pkv.xpu_split_prefill_attn_fp8_paged(q_w, kc, vc, 273, scratch=scratch, nsplit=2)
+
+        compiles = []
+        orig_compile = triton.compile
+        try:
+            def _spy(*a, **kw):
+                compiles.append(a[0].name if a else "?")
+                return orig_compile(*a, **kw)
+            triton.compile = _spy
+            for Lq, Lk in (
+                (1, 1), (1, 17), (1, 6000),
+                (17, 17), (17, 257),
+                (418, 8192), (523, 12288), (893, 16384),
+            ):
+                q = torch.randn(1, Lq, QH, D, device=dev, dtype=torch.bfloat16) * 0.25
+                out = pkv.xpu_split_prefill_attn_fp8_paged(q, kc, vc, Lk, scratch=scratch)
+                ka = pkv.paged_gather_tokens(kc, 0, Lk).to(torch.bfloat16)
+                va = pkv.paged_gather_tokens(vc, 0, Lk).to(torch.bfloat16)
+                ref = _sdpa_flash_prefill(q, ka, va, causal=True)
+                torch.testing.assert_close(out, ref, atol=2e-3, rtol=2e-3)
+        finally:
+            triton.compile = orig_compile
+        self.assertEqual(compiles, [], f"Unexpected post-warmup Triton compiles: {compiles}")
+
 
 if __name__ == "__main__":
     unittest.main()

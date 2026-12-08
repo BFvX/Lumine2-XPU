@@ -220,13 +220,19 @@ class PagedFP8Backend(KVCacheBackend):
             from sash.kernels import sm120_fmha
             self.uses_sm120_prefill = sm120_fmha.is_available()
         # Intel XPU keeps paged FP8 KV storage + Triton paged decode attention,
-        # but uses paged_gather_tokens + native XMX FlashAttention for prefill (~9x faster at 10K KV).
+        # and uses direct paged-FP8 -> split-BHSD XMX FlashAttention for prefill
+        # (~9.5x faster than unsplit SDPA at 128K KV, with linear scaling from 1 to 128K).
         self.uses_triton_fp8_prefill = (
             not self.uses_sm120_prefill
             and (arch.is_rocm or arch.capability >= (8, 9))
             and (head_dim & (head_dim - 1)) == 0
         )
         self.triton_prefill_use_fp8_dot = arch.supports_fp8_mm
+        self.uses_xpu_split_prefill = (
+            arch.is_xpu
+            and dtype in (torch.bfloat16, torch.float16)
+            and (head_dim & (head_dim - 1)) == 0
+        )
 
     def init_executor_state(self, ex, max_seq_len: int, device) -> None:
         from sash.kernels import paged_kv as _pkv
@@ -244,6 +250,28 @@ class PagedFP8Backend(KVCacheBackend):
         ex._pf_o_scratch = None
         ex._pf_lse_scratch = None
         ex._dec_fi = None
+        ex._xpu_kv_scratch = None
+        if self.uses_xpu_split_prefill:
+            from sash.kernels.attention_portable import _probe_sdpa_path
+            if _probe_sdpa_path(torch.device(device), self.dtype, self.head_dim, self.q_heads != self.kv_heads) != "flash":
+                self.uses_xpu_split_prefill = False
+
+    def _get_xpu_kv_scratch(self, ex, need_toks: int, device) -> tuple[torch.Tensor, torch.Tensor]:
+        need_elems = self.kv_heads * need_toks * self.head_dim
+        scratch = getattr(ex, "_xpu_kv_scratch", None)
+        if scratch is None or scratch[0].numel() < need_elems:
+            # Grow in power-of-2 token steps (16K -> 32K -> 64K -> 128K), freeing old scratch first.
+            cap_toks = max(16384, 1 << (max(1, need_toks) - 1).bit_length())
+            if self.max_seq_len:
+                cap_toks = min(max(self.max_seq_len, need_toks), cap_toks)
+            cap_elems = self.kv_heads * cap_toks * self.head_dim
+            ex._xpu_kv_scratch = None
+            scratch = (
+                torch.empty(cap_elems, dtype=self.dtype, device=device),
+                torch.empty(cap_elems, dtype=self.dtype, device=device),
+            )
+            ex._xpu_kv_scratch = scratch
+        return scratch
 
     def alloc(self, max_seq_len: int, device) -> list[torch.Tensor]:
         from sash.kernels import paged_kv as _pkv
@@ -304,6 +332,9 @@ class PagedFP8Backend(KVCacheBackend):
             return _pkv.fused_prefill_attn_fp8_paged(
                 q, kc, vc, end, self.sm_scale, use_fp8_dot=self.triton_prefill_use_fp8_dot,
             )
+        if self.uses_xpu_split_prefill:
+            scratch = self._get_xpu_kv_scratch(ex, end, q.device)
+            return _pkv.xpu_split_prefill_attn_fp8_paged(q, kc, vc, end, scratch=scratch)
         k_all = _pkv.paged_gather_tokens(kc, 0, end).to(self.dtype)
         v_all = _pkv.paged_gather_tokens(vc, 0, end).to(self.dtype)
         return flash_attn_func(q, k_all, v_all, causal=True)
@@ -357,13 +388,31 @@ class PagedFP8Backend(KVCacheBackend):
 
     def warmup_attn_splits(self, ex) -> None:
         """Warm paged split-KV prefill & merge kernels across aligned, unaligned, and single-token T."""
-        if not ex.kv or (not self.uses_sm120_prefill and not self.uses_triton_fp8_prefill):
+        if not ex.kv or (
+            not self.uses_sm120_prefill
+            and not self.uses_triton_fp8_prefill
+            and not self.uses_xpu_split_prefill
+        ):
             return
         from sash.kernels import paged_kv as _pkv
 
         first_layer = next(iter(ex.kv.values()))
         kc, vc = first_layer
         dev = kc.device
+        if self.uses_xpu_split_prefill:
+            # Compile all 3 XPU split-KV prefill Triton kernels once (prefix=0, S=1, S>=2 with & without rem).
+            q_w = torch.zeros((1, 17, self.q_heads, self.head_dim), dtype=self.dtype, device=dev)
+            kv_len = min(512, self.max_seq_len) if self.max_seq_len else 512
+            scratch = self._get_xpu_kv_scratch(ex, kv_len, dev)
+            _pkv.xpu_split_prefill_attn_fp8_paged(q_w, kc, vc, 17, scratch=scratch)
+            if kv_len >= 64:
+                _pkv.xpu_split_prefill_attn_fp8_paged(q_w, kc, vc, min(kv_len, 64), scratch=scratch, nsplit=1)
+            if kv_len >= 512:
+                # 512 - 17 = 495 prefix -> 3 pages -> S=2 gives pps=1, split_toks=256, rem_prefix=239 (>0).
+                _pkv.xpu_split_prefill_attn_fp8_paged(q_w, kc, vc, 512, scratch=scratch, nsplit=2)
+                # 273 - 17 = 256 prefix -> 2 pages -> S=2 gives pps=1, split_toks=256, rem_prefix=0.
+                _pkv.xpu_split_prefill_attn_fp8_paged(q_w, kc, vc, 273, scratch=scratch, nsplit=2)
+            return
         if self.uses_triton_fp8_prefill:
             q = torch.zeros((1, 16, self.q_heads, self.head_dim), dtype=self.dtype, device=dev)
             kv_len = min(256, self.max_seq_len)

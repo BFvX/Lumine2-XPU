@@ -1734,7 +1734,7 @@ def _vit_block(x, vb, cos, sin, vit_w):
             int8_epilogue_add_bias_(x, fc2_raw, sa2, vb.fc2_s, vb.fc2_b)
         return x
     if vb.qkv_fp8.dtype == DTYPE:
-        h = F.layer_norm(x, [vit_w.hidden], vb.n1w, vb.n1b)
+        h = F.layer_norm(x, [vit_w.hidden], vb.n1w, vb.n1b, eps=1e-6)
         qkv_raw = F.linear(h, vb.qkv_fp8)
         q, k, v = fused_vit_qkv_bias_rope(qkv_raw, vb.qkv_b, cos, sin, heads)
         attn = flash_attn_func(q.unsqueeze(0), k.unsqueeze(0), v.unsqueeze(0))  # [1,N,H,D]
@@ -1742,7 +1742,7 @@ def _vit_block(x, vb, cos, sin, vit_w):
         if tp_ctx is not None:
             tp_ctx.allreduce_bf16_(proj_out)
         fused_add_bias_(x, proj_out, vb.proj_b)
-        h = F.layer_norm(x, [vit_w.hidden], vb.n2w, vb.n2b)
+        h = F.layer_norm(x, [vit_w.hidden], vb.n2w, vb.n2b, eps=1e-6)
         fc1 = F.linear(h, vb.fc1_fp8, vb.fc1_b)
         fc1 = gelu_tanh_inplace_(fc1) if fc1.device.type == "xpu" else F.gelu(fc1, approximate="tanh")
         fc2_out = F.linear(fc1, vb.fc2_fp8)
@@ -1802,7 +1802,7 @@ def _vit_forward_eager(pixel_values, grid_thw, vit_w):
                 xi = _vit_block(xi, vb, cos, sin, vit_w)
 
         # spatial merge: patches already block-interleaved, so view(-1, M²·hidden) is correct
-        xi = F.layer_norm(xi, [vit_w.hidden], vit_w.mn_w, vit_w.mn_b)
+        xi = F.layer_norm(xi, [vit_w.hidden], vit_w.mn_w, vit_w.mn_b, eps=1e-6)
         xi = xi.view(T * (H // M) * (W // M), M * M * vit_w.hidden)
         if vit_w.mfc1_fp8.dtype == torch.int8:
             xi_i8, sa = int8_quant_act_row(xi)

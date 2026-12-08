@@ -55,7 +55,7 @@
 | **本地单卡 RTX 5090 D v2 (24 GB)** | 156 ms | 4.79× | 14.1 GB | 单卡同时部署游戏和模型，一边玩一边推理：平均 **136 ms**/步，**99.6%** 的操作在 200 ms 内响应 |
 | **远端单卡 H100 (TP=1)** | 100 ms | 5.55× | 14.2 GB | 本地玩游戏、远端部署模型推理：单步 **77–100 ms**（另加约 7 ms 网络延迟），全程流畅实时 |
 | **远端双卡 H100 (TP=2)** | 73 ms | 7.59× | 9.0 GB / 卡 | 本地玩游戏、远端双卡并行推理：单步 **69–73 ms**，**100%** 的操作在 200 ms 内响应 |
-| **远端单卡 Intel Arc Pro B70 (32 GB, XPU)** | 278 ms（720p）/ 159 ms（480p） | — | 14.6 GiB | 原生 Xe2 W8A8 **INT8 QuaRot**（免校准全局正交旋转 `Q` + H128/H256 全主干 `torch._int_mm` + BF16 ViT）+ XMX FlashAttention + 统一 `XPUGraph`（0 热身后 JIT）：720p **3.59 Hz**，540p **5.08 Hz（197 ms）**，480p **6.31 Hz**（100% <180 ms）；思考步 **23.1 ms/step**；KL 精度优于 FP8 |
+| **远端单卡 Intel Arc Pro B70 (32 GB, XPU)** | 451 ms（720p，120 帧/~110K）/ 211 ms（480p，120 帧/~52K） | — | 14.6 GiB | 原生 Xe2 W8A8 **INT8 QuaRot** + 分块 KV XMX FlashAttention 预填充 + 连续访存 Xe2 分页解码 + 统一 `XPUGraph`（0 热身后 JIT）：120 帧默认满窗 720p **451 ms** / 540p **285 ms** / 480p **211 ms**（128K 上限 523 / 395 / 295 ms）；实战 5–6 Hz 游玩推荐 `ACTION_WINDOW_FRAMES=60` @ 480p（**178 ms**，5.6 Hz）或 `30` @ 540p（**200 ms**，5.0 Hz）；12 轮短会话 HTTP 540p **184 ms** / 480p **145 ms**（720p GPU **244 ms**）；思考步 **23.1–36.2 ms/step**（10K–128K） |
 
 <a id="quick-start"></a>
 
@@ -217,15 +217,18 @@ $env:MODEL_API_URL="http://192.168.1.10:8000/v1/chat/completions"
 <details>
 <summary>可选：Intel XPU Linux 服务端（Arc / Battlemage，如 Arc Pro B70）</summary>
 
-在配备 Intel Arc / Battlemage 显卡的 Linux `x86_64` 主机上（已安装 Level-Zero 运行时、PyTorch XPU 与 `triton-xpu`），在 `Lumine2/server/` 目录完成配置并启动：
+在配备 Intel Arc / Battlemage 显卡的 Linux `x86_64` 主机上（已安装 Level-Zero 运行时、PyTorch XPU 与 `triton-xpu`），先克隆包含 Intel XPU 支持的 `feat/intel-xpu` 分支（待合入上游后可直接用主仓库），再在 `Lumine2/server/` 目录完成配置并启动：
 
 ```bash
+git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2.git
+cd Lumine2/server
 bash install_xpu.sh --model-path /path/to/Lumine2
 STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
-- 自动路由到 `ATTENTION_BACKEND=portable`：预填充走 PyTorch 原生 XPU XMX FlashAttention，解码保持 128K 分页 FP8 KV Cache、Xe2 满占用 `decode_nsplit=64` 与统一 `XPUGraph` 捕获。
-- 自动启用 **原生 Xe2 W8A8 INT8 QuaRot**（默认 `XPU_WEIGHT_DTYPE=int8_quarot`，也支持手动指定 `int8_hybrid` / `int8` / `bf16` / `fp8`）：通过零校准 Kronecker 全局残差正交旋转 `Q` 与 H128/H256 阿达玛变换消除激活异常值，使全部 32 层主干（含 `down_proj`）、`lm_head`、草稿头与稀疏语法头全部走 Xe2 原生 INT8 XMX（`torch._int_mm`），ViT 保持原生 BF16（Arc Pro B70 实时显存仅 **14.6 GiB**，多场景实测 Action KL 比官方 FP8 低 12.5 倍、Thought KL 低 2.3 倍）。原生 720p 稳态延迟 **278 ms（3.59 Hz**，3 步 `252 ms` / 4 步 `283 ms`）、思考步 **23.1 ms/step**；客户端传入 `--frame-size 960x540`（**197 ms / 5.08 Hz**，3 步 `172 ms` / 4 步 `201 ms`）或 `--frame-size 854x480`（**159 ms / 6.31 Hz**，100% <180 ms）即可轻松 5–6 Hz 实时游玩。
+- 自动路由到 `ATTENTION_BACKEND=portable`：预填充走 XPU 分块 KV 分页 FP8 XMX FlashAttention（128K 相比未分块 SDPA 提速 ~9.5×），解码走连续访存 Xe2 分页 FP8 注意力（`decode_nsplit=64`，110K–128K 提速 ~4.1×）与统一 `XPUGraph` 捕获。
+- 自动启用 **原生 Xe2 W8A8 INT8 QuaRot**（默认 `XPU_WEIGHT_DTYPE=int8_quarot`，也支持手动指定 `int8_hybrid` / `int8` / `bf16` / `fp8`）：通过零校准 Kronecker 全局残差正交旋转 `Q` 与 H128/H256 阿达玛变换消除激活异常值，使全部 32 层主干（含 `down_proj`）、`lm_head`、草稿头与稀疏语法头全部走 Xe2 原生 INT8 XMX（`torch._int_mm`），ViT 保持原生 BF16（Arc Pro B70 至 128K 峰值显存仅 **14.6 GiB**，多场景实测 Action / Thought KL 均优于官方 FP8）。
+- **Arc Pro B70 实测延迟（热身后 0 JIT）：** 120 帧默认满窗下 720p **451 ms**（`~110K KV`）、540p **285 ms**（`~65K KV`）、480p **211 ms**（`~52K KV`，3 步 `199 ms`）；128K 上限为 **523 / 395 / 295 ms**（较未分块 >2.5 秒提速约 4.9×）。12 轮短会话（`6K–12K KV`）为 720p **244 ms**（GPU）、540p **184 ms** / 480p **145 ms**（HTTP）。实战稳定 5–6 Hz 游玩推荐客户端 `--frame-size 854x480` 搭配 `ACTION_WINDOW_FRAMES=60`（**178 ms / 5.6 Hz**），或 `--frame-size 960x540` 搭配 `ACTION_WINDOW_FRAMES=30`（**200 ms / 5.0 Hz**）。思考步（2-hop 全词表）为 **23.1 ms/step**（10K）至 **34.2–36.2 ms/step**（110K–128K）。
 - 完整的 Python 3.13 / PyTorch XPU 依赖安装与验收命令见 [Intel XPU 安装指南](server/docs/INSTALL.zh-CN.md#intel-xpu)。
 
 </details>

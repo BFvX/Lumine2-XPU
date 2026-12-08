@@ -282,11 +282,14 @@ Lumine 2 Server supports Intel Arc / Battlemage GPUs on Linux `x86_64` (tested o
 - Linux `x86_64` with the Intel GPU kernel driver (`xe`) and Level-Zero runtime (`libze_loader.so.1`) installed and a working `/dev/dri/renderD*` device.
 - Python 3.13 with development headers (`Python.h`, included automatically when provisioned via `uv python install 3.13`).
 
-**1. Create a Python 3.13 environment and install XPU dependencies**
+**1. Clone the Intel XPU branch and install Python 3.13 / XPU dependencies**
 
-Run from `Lumine2/server/`:
+Intel XPU support (`install_xpu.sh`, `int8_quarot`, split-KV prefill) lives on `feat/intel-xpu` until merged upstream:
 
 ```bash
+git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2.git
+cd Lumine2/server
+
 uv python install 3.13
 uv venv --python 3.13 .venv
 
@@ -322,8 +325,12 @@ STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
 - **Multi-GPU selection:** Pass `ONEAPI_DEVICE_SELECTOR=level_zero:0` to `install_xpu.sh` or `start.sh` (`install_xpu.sh` persists it in `launch.env`).
-- **Automatic XPU tuning & weight precision (`XPU_WEIGHT_DTYPE`):** `sash/config.py` and `sash/kernels/arch_profile.py` automatically select `ATTENTION_BACKEND=portable`, PyTorch native XPU XMX FlashAttention prefill (keeping 128K paged FP8 KV storage and Triton paged decode attention), `decode_nsplit=64` (overridable via `FUSED_DECODE_NSPLIT`), and `unified_decode_graph=True` (overridable via `UNIFIED_DECODE_GRAPH=0`). For linear weights, `XPU_WEIGHT_DTYPE=auto` selects **`int8_quarot`** on Intel XPUs: zero-calibration Kronecker orthogonal residual rotation `Q` + H128/H256 Hadamard transforms eliminate activation outliers so all 32 trunk layers (including `down_proj`), `lm_head`, draft heads, and sparse grammar head run on native Xe2 INT8 XMX (`torch._int_mm`) while ViT stays in BF16 with XPU-tuned RoPE/GELU and shift-register GDN conv1d (`14.6 GiB` live VRAM on Arc Pro B70 — fits 16 GB cards too — with 12.5× lower Action KL and 2.3× lower Thought KL than FP8 across unseen scenes). You can also explicitly set `XPU_WEIGHT_DTYPE=int8_hybrid` (`16.3 GiB`), `int8`, `bf16` (`21.6 GiB`), or `fp8`.
-- **Measured Arc Pro B70 (32 GB) steady-state performance (12 turns, default `int8_quarot`, `14.6 GiB` live VRAM, 0 post-warmup JIT):** `278 ms` @ `1280×720` (**3.59 Hz**, 3-step `252 ms` / 4-step `283 ms`), `197 ms` @ `960×540` (**5.08 Hz**, 3-step `172 ms` / 4-step `201 ms`), `159 ms` @ `854×480` (**6.31 Hz**, 3-step `153 ms` / 4-step `174 ms`, 100% <180 ms via client `--frame-size`), and `23.1 ms/step` reasoning decode (2-hop full 248K head).
+- **Automatic XPU tuning & weight precision (`XPU_WEIGHT_DTYPE`):** `sash/config.py` and `sash/kernels/arch_profile.py` automatically select `ATTENTION_BACKEND=portable`, XPU split-KV paged-FP8 XMX FlashAttention prefill (~9.5× faster than unsplit SDPA at 128K), coalesced Xe2 paged-FP8 decode attention (`decode_nsplit=64`, ~4.1× faster at 110K–128K, overridable via `FUSED_DECODE_NSPLIT`), and `unified_decode_graph=True` (overridable via `UNIFIED_DECODE_GRAPH=0`). For linear weights, `XPU_WEIGHT_DTYPE=auto` selects **`int8_quarot`** on Intel XPUs: zero-calibration Kronecker orthogonal residual rotation `Q` + H128/H256 Hadamard transforms eliminate activation outliers so all 32 trunk layers (including `down_proj`), `lm_head`, draft heads, and sparse grammar head run on native Xe2 INT8 XMX (`torch._int_mm`) while ViT stays in BF16 (`eps=1e-6`) with XPU-tuned RoPE/GELU and shift-register GDN conv1d (`14.6 GiB` peak VRAM on Arc Pro B70 up to 128K — fits 16 GB cards too — with lower Action & Thought KL than FP8 across unseen scenes). You can also explicitly set `XPU_WEIGHT_DTYPE=int8_hybrid` (`16.3 GiB`), `int8`, `bf16` (`21.6 GiB`), or `fp8`.
+- **Measured Arc Pro B70 (32 GB) performance (default `int8_quarot`, `14.6 GiB` peak VRAM up to 128K, 0 post-warmup JIT):**
+  - **120-frame default full-context window (`ACTION_WINDOW_FRAMES=120`):** `451 ms` @ `1280×720` (`~110K KV`, 3-step `449 ms` / 4-step `483 ms`), `285 ms` @ `960×540` (`~65K KV`, **3.51 Hz**), `211 ms` @ `854×480` (`~52K KV`, **4.73 Hz**, 3-step `199 ms` / 4-step `224 ms`). At the **128K max cap (`~130K KV`)**: `523 ms` (720p), `395 ms` (540p), `295 ms` (480p) — ~4.9× faster than unsplit XPU SDPA (>2.5 s).
+  - **Short-session (12 turns, `6K–12K KV`):** `244 ms` @ 720p (GPU, 3-step `235 ms` / 4-step `261 ms`), `184 ms` @ 540p (HTTP, **5.43 Hz**; `170 ms` GPU), `145 ms` @ 480p (HTTP, **6.92 Hz**, 100% <167 ms).
+  - **Recommended 5–6 Hz real-time gameplay settings:** `--frame-size 854x480` + `ACTION_WINDOW_FRAMES=60` (`~26K KV`, **178 ms / 5.62 Hz**, 3-step `167 ms` / 4-step `190 ms`) or `--frame-size 960x540` + `ACTION_WINDOW_FRAMES=30` (`~16K KV`, **200 ms / 5.00 Hz**).
+  - **Reasoning 2-hop decode (full 248K vocab):** `23.1 ms/step` (`10K KV`, `74.8 tok/s`), `27.6 ms/step` (`52K`), `29.3 ms/step` (`65K`), `34.2 ms/step` (`110K`), `36.2 ms/step` (`128K`).
 
 <a id="installer-notes"></a>
 
