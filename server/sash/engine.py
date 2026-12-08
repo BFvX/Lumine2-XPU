@@ -18,8 +18,10 @@ from safetensors import safe_open
 from fla.ops.gated_delta_rule import chunk_gated_delta_rule
 try:
     from causal_conv1d import causal_conv1d_fn
+    _USE_BTC_CONV1D = False
 except ImportError:  # no causal-conv1d build for this platform: use fused Triton fallback
-    from sash.kernels.causal_conv1d_triton import causal_conv1d_fn
+    from sash.kernels.causal_conv1d_triton import causal_conv1d_fn, causal_conv1d_silu_btc
+    _USE_BTC_CONV1D = True
 from sash.kernels.arch_profile import get_arch_profile
 from sash.kernels import device_backend as _db
 from sash.kernels.attention_backend import (
@@ -38,7 +40,8 @@ from sash.kernels.kernels import (gemma_rms_norm, fused_add_gemma_rms_norm,
                              fused_qk_norm_rope, fused_qk_norm_rope_prefill,
                              fp8_quant_tensor, fused_vit_qkv_bias_rope,
                              fused_layer_norm_fp8_tensor, gdn_prefill_preprocess,
-                             fused_bias_gelu_fp8q, fused_add_bias_)
+                             fused_bias_gelu_fp8q, fused_add_bias_,
+                             gelu_tanh_inplace_)
 
 from sash.cpu_layout import insert_vision, install as _install_cpu_layout
 from sash.kernels.decode_gemm_bk import (
@@ -638,7 +641,10 @@ def load_weights(path, tp_rank: int | None = None, tp_size: int | None = None):
         w.embed = t("model.language_model.embed_tokens.weight")
     w.norm   = t("model.language_model.norm.weight")
     lm_key   = "lm_head.weight" if "lm_head.weight" in sd else "model.language_model.embed_tokens.weight"
-    lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE))
+    if use_int8_w:
+        lm_fp8_full, lm_s_full = int8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE))
+    else:
+        lm_fp8_full, lm_s_full = fp8_quant_w(sd[lm_key].to(DTYPE).to(DEVICE))
     if tp_size == 2:
         v_half = VOCAB // 2
         w.lm_fp8 = lm_fp8_full[tp_rank * v_half : (tp_rank + 1) * v_half].contiguous()
@@ -854,9 +860,12 @@ def dn_prefill(h_fp8, sa, lw, ex, i, return_scaled: bool = False):
     iqkv, iz, ib = lw.in_split
     qkv, z, b, a = out.split([iqkv, iz, ib, ib], dim=-1)
     conv, rec_in, *_ = ex.dn[i]
-    qkv_t    = qkv.transpose(1, 2)
-    qkv_conv = causal_conv1d_fn(qkv_t, lw.conv_w, bias=None, activation="silu",
-                                initial_states=conv).transpose(1, 2)
+    qkv_t = qkv.transpose(1, 2)
+    if _USE_BTC_CONV1D and qkv.stride(-1) == 1:
+        qkv_conv = causal_conv1d_silu_btc(qkv, lw.conv_w, initial_states=conv)
+    else:
+        qkv_conv = causal_conv1d_fn(qkv_t, lw.conv_w, bias=None, activation="silu",
+                                    initial_states=conv).transpose(1, 2)
     keep = DN_CONV - 1
     if T >= keep:
         conv.copy_(qkv_t[:, :, -keep:])
@@ -1608,7 +1617,8 @@ def _vit_block(x, vb, cos, sin, vit_w):
             tp_ctx.allreduce_bf16_(proj_out)
         fused_add_bias_(x, proj_out, vb.proj_b)
         h = F.layer_norm(x, [vit_w.hidden], vb.n2w, vb.n2b)
-        fc1 = F.gelu(F.linear(h, vb.fc1_fp8, vb.fc1_b), approximate="tanh")
+        fc1 = F.linear(h, vb.fc1_fp8, vb.fc1_b)
+        fc1 = gelu_tanh_inplace_(fc1) if fc1.device.type == "xpu" else F.gelu(fc1, approximate="tanh")
         fc2_out = F.linear(fc1, vb.fc2_fp8)
         if tp_ctx is not None:
             tp_ctx.allreduce_bf16_(fc2_out)

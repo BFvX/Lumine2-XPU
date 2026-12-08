@@ -83,6 +83,68 @@ if triton is not None:
         tl.store(y_ptrs, acc.to(Y.type.element_ty), mask=mask_lc)
 
 
+    @triton.jit(do_not_specialize=["T", "sxb", "syb"])
+    def _causal_conv1d_silu_btc_kernel(
+        X, W, INIT, Y,
+        sxb, sxt,
+        swc, sww,
+        sib, sic, siw,
+        syb, syt,
+        C, T,
+        HAS_INIT: tl.constexpr,
+        CHUNK_T: tl.constexpr,
+        BLOCK_C: tl.constexpr,
+    ):
+        """Shift-register streaming [B, T, C] causal depthwise conv1d (WIDTH=4) + SiLU.
+
+        Each program streams CHUNK_T timesteps sequentially across BLOCK_C contiguous
+        channels, reading every input element once instead of 4x and keeping only 4
+        1D channel vectors in registers (zero spilling on Xe2, ~78% HBM bandwidth).
+        """
+        pid_t = tl.program_id(0)
+        pid_c = tl.program_id(1)
+        pid_b = tl.program_id(2)
+
+        offs_c = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        mask_c = offs_c < C
+        c64 = offs_c.to(tl.int64)
+
+        w0 = tl.load(W + c64 * swc + 0 * sww, mask=mask_c, other=0.0).to(tl.float32)
+        w1 = tl.load(W + c64 * swc + 1 * sww, mask=mask_c, other=0.0).to(tl.float32)
+        w2 = tl.load(W + c64 * swc + 2 * sww, mask=mask_c, other=0.0).to(tl.float32)
+        w3 = tl.load(W + c64 * swc + 3 * sww, mask=mask_c, other=0.0).to(tl.float32)
+
+        x_base = X + pid_b.to(tl.int64) * sxb + c64
+        y_base = Y + pid_b.to(tl.int64) * syb + c64
+        t_start = pid_t * CHUNK_T
+
+        if pid_t == 0:
+            if HAS_INIT:
+                init_base = INIT + pid_b.to(tl.int64) * sib + c64 * sic
+                x0 = tl.load(init_base + 0 * siw, mask=mask_c, other=0.0).to(tl.float32)
+                x1 = tl.load(init_base + 1 * siw, mask=mask_c, other=0.0).to(tl.float32)
+                x2 = tl.load(init_base + 2 * siw, mask=mask_c, other=0.0).to(tl.float32)
+            else:
+                x0 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+                x1 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+                x2 = tl.zeros((BLOCK_C,), dtype=tl.float32)
+        else:
+            x0 = tl.load(x_base + (t_start - 3).to(tl.int64) * sxt, mask=mask_c, other=0.0).to(tl.float32)
+            x1 = tl.load(x_base + (t_start - 2).to(tl.int64) * sxt, mask=mask_c, other=0.0).to(tl.float32)
+            x2 = tl.load(x_base + (t_start - 1).to(tl.int64) * sxt, mask=mask_c, other=0.0).to(tl.float32)
+
+        t_end = tl.minimum(t_start + CHUNK_T, T)
+        for t in range(t_start, t_end):
+            t64 = t.to(tl.int64)
+            x3 = tl.load(x_base + t64 * sxt, mask=mask_c, other=0.0).to(tl.float32)
+            acc = x0 * w0 + x1 * w1 + x2 * w2 + x3 * w3
+            acc = acc * tl.sigmoid(acc)
+            tl.store(y_base + t64 * syt, acc.to(Y.type.element_ty), mask=mask_c)
+            x0 = x1
+            x1 = x2
+            x2 = x3
+
+
 def _causal_conv1d_pytorch(x, weight, bias=None, activation=None, initial_states=None):
     channels, width = weight.shape[0], weight.shape[-1]
     kernel = weight.reshape(channels, 1, width).to(x.dtype)
@@ -143,5 +205,60 @@ def causal_conv1d_fn(x, weight, bias=None, activation=None, initial_states=None,
         BLOCK_L=block_l,
         BLOCK_C=block_c,
         num_warps=4,
+    )
+    return out
+
+
+def causal_conv1d_silu_btc(
+    x: torch.Tensor,
+    weight: torch.Tensor,
+    initial_states: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Shift-register streaming [B, T, C] causal depthwise conv1d + SiLU.
+
+    Reads ``x`` directly in channel-last ``[B, T, C]`` layout (allowing a
+    non-contiguous ``stride(1)`` from ``split()`` as long as ``stride(2) == 1``)
+    and writes a contiguous ``[B, T, C]`` output, loading each input element
+    once per chunk for WIDTH=4 (bit-exact with ``causal_conv1d_fn``).
+    """
+    width = weight.shape[-1]
+    if (
+        triton is None
+        or x.device.type not in ("cuda", "xpu")
+        or x.ndim != 3
+        or x.stride(2) != 1
+        or width != 4
+    ):
+        return causal_conv1d_fn(
+            x.transpose(1, 2), weight, bias=None, activation="silu",
+            initial_states=initial_states,
+        ).transpose(1, 2).contiguous()
+
+    B, T, C = x.shape
+    w2d = weight.reshape(C, width)
+    if w2d.device != x.device:
+        w2d = w2d.to(x.device)
+    has_init = initial_states is not None
+    if has_init:
+        init_t = initial_states if initial_states.device == x.device else initial_states.to(x.device)
+        sib, sic, siw = init_t.stride(0), init_t.stride(1), init_t.stride(2)
+    else:
+        init_t = x
+        sib = sic = siw = 0
+
+    out = torch.empty((B, T, C), dtype=x.dtype, device=x.device)
+    chunk_t, block_c = 16, 256
+    grid = (triton.cdiv(T, chunk_t), triton.cdiv(C, block_c), B)
+    _causal_conv1d_silu_btc_kernel[grid](
+        x, w2d, init_t, out,
+        x.stride(0), x.stride(1),
+        w2d.stride(0), w2d.stride(1),
+        sib, sic, siw,
+        out.stride(0), out.stride(1),
+        C, T,
+        HAS_INIT=has_init,
+        CHUNK_T=chunk_t,
+        BLOCK_C=block_c,
+        num_warps=8,
     )
     return out

@@ -80,6 +80,60 @@ def _phase_draft_kernel(X, REASON_W, REASON_S, REASON_IDS, SHORT_W, SHORT_S, SHO
                  (rows[:, None] < M) & (cols[None, :] < count))
 
 
+
+@triton.jit
+def _phase_draft_int8_kernel(
+    X_I8, X_S, REASON_W, REASON_S, REASON_IDS, SHORT_W, SHORT_S, SHORT_IDS,
+    PHASE, OUT,
+    reason_temp, action_temp,
+    M: tl.constexpr, V: tl.constexpr, REASON_N: tl.constexpr,
+    SHORT_N: tl.constexpr, HAS_REASON_IDS: tl.constexpr,
+    COMPACT_REASON_OUT: tl.constexpr,
+    H: tl.constexpr, BLOCK_M: tl.constexpr,
+    BLOCK_N: tl.constexpr, BLOCK_H: tl.constexpr,
+):
+    """Native INT8xINT8->INT32 phase-adaptive draft / sparse grammar head (Xe2 XMX)."""
+    tile = tl.program_id(0)
+    reasoning = tl.load(PHASE)
+    if COMPACT_REASON_OUT and not reasoning:
+        return
+    if reasoning:
+        weights, scales, count = REASON_W, REASON_S, REASON_N
+    else:
+        weights, scales, count = SHORT_W, SHORT_S, SHORT_N
+    if tile * BLOCK_N < count:
+        rows = tl.arange(0, BLOCK_M)
+        cols = tile * BLOCK_N + tl.arange(0, BLOCK_N)
+        rows64 = rows.to(tl.int64)
+        cols64 = cols.to(tl.int64)
+        acc = tl.zeros((BLOCK_M, BLOCK_N), tl.int32)
+        for offset in tl.range(0, H, BLOCK_H):
+            hs = offset + tl.arange(0, BLOCK_H)
+            x = tl.load(X_I8 + rows64[:, None] * H + hs[None, :],
+                        (rows[:, None] < M) & (hs[None, :] < H), other=0)
+            w = tl.load(weights + cols64[:, None] * H + hs[None, :],
+                        (cols[:, None] < count) & (hs[None, :] < H), other=0)
+            acc = tl.dot(x, tl.trans(w), acc=acc, out_dtype=tl.int32)
+        x_sc = tl.load(X_S + rows, rows < M, other=1.0)
+        w_sc = tl.load(scales + cols, cols < count, other=1.0)
+        values = (acc.to(tl.float32) * x_sc[:, None] * w_sc[None, :]).to(tl.bfloat16).to(tl.float32)
+        temp = tl.where(reasoning, reason_temp, action_temp).to(tl.float32)
+        values = tl.where(temp == 1.0, values, values / temp)
+        if COMPACT_REASON_OUT:
+            tl.store(OUT + rows64[:, None] * REASON_N + cols64[None, :], values,
+                     (rows[:, None] < M) & (cols[None, :] < count))
+            return
+        if reasoning:
+            if HAS_REASON_IDS:
+                output_cols = tl.load(REASON_IDS + cols, cols < count, other=0)
+            else:
+                output_cols = cols64
+        else:
+            output_cols = tl.load(SHORT_IDS + cols, cols < count, other=0)
+        tl.store(OUT + rows64[:, None] * V + output_cols[None, :], values,
+                 (rows[:, None] < M) & (cols[None, :] < count))
+
+
 def phase_adaptive_draft_head(x, full_w, full_scale, short_w, short_scale,
                               short_ids, reasoning_phase,
                               reason_w=None, reason_scale=None, reason_ids=None,
@@ -105,8 +159,8 @@ def phase_adaptive_draft_head(x, full_w, full_scale, short_w, short_scale,
         rw, rs, rids = (full_w if reason_w is None else reason_w,
                         full_scale if reason_scale is None else reason_scale,
                         short_ids)
-    if rw.dtype != torch.float8_e4m3fn or short_w.dtype != rw.dtype:
-        raise ValueError('Head weights must be float8_e4m3fn')
+    if rw.dtype not in (torch.float8_e4m3fn, torch.int8) or short_w.dtype != rw.dtype:
+        raise ValueError('Head weights must be float8_e4m3fn or int8')
     if rs.dtype != torch.float32 or short_scale.dtype != torch.float32:
         raise ValueError('Head scales must be float32')
     if short_ids.dtype != torch.long or (has_reason_short and reason_ids.dtype != torch.long):
@@ -136,6 +190,21 @@ def phase_adaptive_draft_head(x, full_w, full_scale, short_w, short_scale,
         out_cols = vocab
     max_n = reason_n if compact_reason_out else max(reason_n, shortlist)
     profile = get_arch_profile(x.device)
+    if rw.dtype == torch.int8:
+        from sash.kernels.int8_xpu import int8_quant_act_row
+        x_i8, x_s = int8_quant_act_row(x2d)
+        block_n = 128 if max_n >= 128 else max(16, triton.next_power_of_2(max_n))
+        block_h = 128 if hidden >= 128 else max(32, triton.next_power_of_2(hidden))
+        n_stages = 1 if profile.is_xpu else 2
+        _phase_draft_int8_kernel[(triton.cdiv(max_n, block_n),)](
+            x_i8, x_s.reshape(-1), rw, rs.reshape(-1), rids,
+            short_w, short_scale.reshape(-1), short_ids, reasoning_phase, out,
+            float(reason_temp), float(action_temp),
+            M=rows, V=vocab, REASON_N=reason_n, SHORT_N=shortlist,
+            HAS_REASON_IDS=has_reason_short, COMPACT_REASON_OUT=compact_reason_out,
+            H=hidden, BLOCK_M=16, BLOCK_N=block_n, BLOCK_H=block_h,
+            num_warps=8, num_stages=n_stages)
+        return out.reshape(*x.shape[:-1], out_cols)
     block_h = profile.draft_block_h
     use_fp16 = profile.draft_use_fp16
     n_stages = 2 if (profile.is_rocm or profile.is_xpu) else 3

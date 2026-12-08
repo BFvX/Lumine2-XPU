@@ -322,8 +322,8 @@ STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
 - **多卡选卡：** 在执行 `install_xpu.sh` 或 `start.sh` 时传入 `ONEAPI_DEVICE_SELECTOR=level_zero:0`（`install_xpu.sh` 会自动写入 `launch.env` 持久化）。
-- **自动 XPU 调优与权重精度（`XPU_WEIGHT_DTYPE`）：** `sash/config.py` 与 `sash/kernels/arch_profile.py` 会自动选择 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充（同时保留 128K 分页 FP8 KV Cache 与 Triton 分页解码注意力）、`decode_nsplit=64`（可用 `FUSED_DECODE_NSPLIT` 覆盖）及 `unified_decode_graph=True`（可用 `UNIFIED_DECODE_GRAPH=0` 覆盖）。权重格式方面，`XPU_WEIGHT_DTYPE=auto` 在 ≥20 GiB 显存 Intel XPU 上默认选择 **`int8_hybrid`**（主干注意力/GDN/gateup 与 MTP 走 Xe2 原生 INT8 XMX `torch._int_mm` 与融合 Triton epilogue，仅将激活异常值最高的 `down_proj` 与 ViT 保持原生 BF16——Arc Pro B70 峰值显存仅 **16.6 GiB**，且 KL 散度优于 FP8），在 16 GB 显卡上默认选择全量 **`int8`**（约 **13 GiB** 显存）；亦可手动指定 `XPU_WEIGHT_DTYPE=bf16`（纯 BF16，21.6 GiB）、`int8`、`int8_hybrid` 或 `fp8`。
-- **Arc Pro B70（32 GB）实测稳态延迟（12 轮，默认 `int8_hybrid`，显存 16.6 GiB，热身后 0 JIT）：** `1280×720` **293 ms（3.42 Hz）**、`960×540` **216 ms（4.64 Hz）**、`854×480` **181 ms（5.52 Hz，100% <200 ms，客户端通过 `--frame-size` 指定）**。
+- **自动 XPU 调优与权重精度（`XPU_WEIGHT_DTYPE`）：** `sash/config.py` 与 `sash/kernels/arch_profile.py` 会自动选择 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充（同时保留 128K 分页 FP8 KV Cache 与 Triton 分页解码注意力）、`decode_nsplit=64`（可用 `FUSED_DECODE_NSPLIT` 覆盖）及 `unified_decode_graph=True`（可用 `UNIFIED_DECODE_GRAPH=0` 覆盖）。权重格式方面，`XPU_WEIGHT_DTYPE=auto` 在 ≥20 GiB 显存 Intel XPU 上默认选择 **`int8_hybrid`**（主干注意力/GDN/gateup 与 MTP 走 Xe2 原生 INT8 XMX `torch._int_mm` 与融合 Triton epilogue，同时 `lm_head`/草稿头/稀疏语法头升级为逐通道 INT8，仅将激活异常值最高的 `down_proj` 与 ViT 保持原生 BF16，配合 XPU 专用 RoPE/GELU 与移位寄存器 GDN conv1d——Arc Pro B70 峰值显存仅 **16.3 GiB**，且 KL 散度优于 FP8），在 16 GB 显卡上默认选择全量 **`int8`**（约 **13 GiB** 显存）；亦可手动指定 `XPU_WEIGHT_DTYPE=bf16`（纯 BF16，21.6 GiB）、`int8`、`int8_hybrid` 或 `fp8`。
+- **Arc Pro B70（32 GB）实测稳态延迟（12 轮，默认 `int8_hybrid`，显存 16.3 GiB，热身后 0 JIT）：** `1280×720` **291 ms（3.44 Hz）**、`960×540` **192 ms（5.20 Hz）**、`854×480` **184 ms（5.42 Hz，100% <200 ms，客户端通过 `--frame-size` 指定）**，思考步（2-hop 248K 全词表头）**25.2 ms/step**。
 
 <a id="installer-notes"></a>
 

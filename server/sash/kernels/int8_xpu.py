@@ -20,12 +20,24 @@ def int8_quant_w(w: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """Per-output-channel symmetric INT8 weight quantization.
 
     w : [N, K] bf16/fp32 -> (w_i8 [N, K] int8 contiguous, scale_s [1, N] float32).
+    Chunks very tall matrices (e.g. 248K lm_head) to avoid a 4 GB FP32 peak.
     """
-    wf = w.float()
-    amax = wf.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12)
-    scale_w = _INT8_MAX / amax
-    w_i8 = (wf * scale_w).round().clamp(-_INT8_MAX, _INT8_MAX).to(torch.int8).contiguous()
-    scale_s = (amax / _INT8_MAX).transpose(0, 1).contiguous().to(torch.float32)
+    N, K = w.shape
+    if N <= 32768:
+        wf = w.float()
+        amax = wf.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12)
+        scale_w = _INT8_MAX / amax
+        w_i8 = (wf * scale_w).round().clamp(-_INT8_MAX, _INT8_MAX).to(torch.int8).contiguous()
+        scale_s = (amax / _INT8_MAX).transpose(0, 1).contiguous().to(torch.float32)
+        return w_i8, scale_s
+    w_i8 = torch.empty((N, K), dtype=torch.int8, device=w.device)
+    scale_s = torch.empty((1, N), dtype=torch.float32, device=w.device)
+    for start in range(0, N, 32768):
+        end = min(start + 32768, N)
+        wf = w[start:end].float()
+        amax = wf.abs().amax(dim=-1, keepdim=True).clamp(min=1e-12)
+        w_i8[start:end] = (wf * (_INT8_MAX / amax)).round().clamp(-_INT8_MAX, _INT8_MAX).to(torch.int8)
+        scale_s[0, start:end] = (amax.squeeze(-1) / _INT8_MAX).to(torch.float32)
     return w_i8, scale_s
 
 
@@ -89,10 +101,11 @@ def _int8_epilogue_scale_kernel(
     col_blk = tl.program_id(1)
     cols = col_blk * BLOCK_N + tl.arange(0, BLOCK_N)
     mask = cols < N
-    raw = tl.load(RAW_ptr + row * stride_r + cols, mask=mask, other=0).to(tl.float32)
+    row64 = row.to(tl.int64)
+    raw = tl.load(RAW_ptr + row64 * stride_r + cols, mask=mask, other=0).to(tl.float32)
     sa = tl.load(SA_ptr + row)
     sb = tl.load(SB_ptr + cols, mask=mask, other=0.0)
-    tl.store(OUT_ptr + row * N + cols, (raw * sa * sb).to(tl.bfloat16), mask=mask)
+    tl.store(OUT_ptr + row64 * N + cols, (raw * sa * sb).to(tl.bfloat16), mask=mask)
 
 
 def int8_epilogue_scale(

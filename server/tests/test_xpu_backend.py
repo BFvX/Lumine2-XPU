@@ -272,6 +272,127 @@ class XPUConfigAndDispatchTests(unittest.TestCase):
         db.synchronize(dev)
         torch.testing.assert_close(out_g.float(), fp8w_bf16a_gemm(x4, w_i8, w_s).float(), atol=1e-2, rtol=1e-2)
 
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_causal_conv1d_silu_btc_parity(self):
+        from sash.kernels.causal_conv1d_triton import causal_conv1d_fn, causal_conv1d_silu_btc
+
+        torch.manual_seed(11)
+        dev = "xpu"
+        B, C, W = 1, 8192, 4
+        conv_w = torch.randn(C, W, device=dev, dtype=torch.bfloat16) * 0.2
+        init = torch.randn(B, C, W - 1, device=dev, dtype=torch.bfloat16) * 0.5
+        for T in (1, 2, 3, 17, 137):
+            # Strided [B, T, C] view matching dn_prefill's split([8192, 4096, 32, 32])
+            full = torch.randn(B, T, C + 4160, device=dev, dtype=torch.bfloat16) * 0.5
+            qkv = full[:, :, :C]
+            self.assertEqual(qkv.stride(2), 1)
+            self.assertNotEqual(qkv.stride(1), C)
+            ref = causal_conv1d_fn(
+                qkv.transpose(1, 2), conv_w, bias=None, activation="silu", initial_states=init,
+            ).transpose(1, 2).contiguous()
+            got = causal_conv1d_silu_btc(qkv, conv_w, initial_states=init)
+            self.assertTrue(got.is_contiguous())
+            torch.testing.assert_close(got, ref, atol=0.0, rtol=0.0)
+            ref_no_init = causal_conv1d_fn(
+                qkv.transpose(1, 2), conv_w, bias=None, activation="silu",
+            ).transpose(1, 2).contiguous()
+            got_no_init = causal_conv1d_silu_btc(qkv, conv_w)
+            torch.testing.assert_close(got_no_init, ref_no_init, atol=0.0, rtol=0.0)
+
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_vit_qkv_rope_and_gelu_inplace_parity(self):
+        from sash.kernels.kernels import fused_vit_qkv_bias_rope, gelu_tanh_inplace_
+
+        torch.manual_seed(13)
+        dev = "xpu"
+        for N, H, HD in ((64, 16, 72), (37, 12, 64)):
+            qkv = torch.randn(N, 3 * H * HD, device=dev, dtype=torch.bfloat16)
+            bias = torch.randn(3 * H * HD, device=dev, dtype=torch.bfloat16) * 0.1
+            cos = torch.randn(N, HD, device=dev, dtype=torch.bfloat16)
+            sin = torch.randn(N, HD, device=dev, dtype=torch.bfloat16)
+            q, k, v = fused_vit_qkv_bias_rope(qkv, bias, cos, sin, H)
+
+            # Exact reference matching unfused BF16 bias add + RoPE
+            qkv_b = (qkv.float() + bias.float()).to(torch.bfloat16).view(N, 3, H, HD)
+            half = HD // 2
+            c = cos[:, :half].float().unsqueeze(1)
+            s = sin[:, :half].float().unsqueeze(1)
+            def _rot(t):
+                t1, t2 = t[..., :half].float(), t[..., half:].float()
+                return torch.cat([t1 * c - t2 * s, t2 * c + t1 * s], dim=-1).to(torch.bfloat16)
+            torch.testing.assert_close(q, _rot(qkv_b[:, 0]), atol=0.0, rtol=0.0)
+            torch.testing.assert_close(k, _rot(qkv_b[:, 1]), atol=0.0, rtol=0.0)
+            torch.testing.assert_close(v, qkv_b[:, 2], atol=0.0, rtol=0.0)
+
+        # In-place tanh-GELU parity including extreme magnitudes
+        x = torch.randn(128, 4304, device=dev, dtype=torch.bfloat16) * 3.0
+        x[0, :4] = torch.tensor([-1000.0, -20.0, 20.0, 1000.0], device=dev, dtype=torch.bfloat16)
+        ref = torch.nn.functional.gelu(x, approximate="tanh")
+        got = gelu_tanh_inplace_(x.clone())
+        self.assertTrue(torch.isfinite(got).all())
+        torch.testing.assert_close(got.float(), ref.float(), atol=1e-2, rtol=1e-2)
+
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_phase_draft_head_int8_and_graph_parity(self):
+        from sash.kernels.int8_xpu import int8_quant_w
+        from sash.kernels.phase_draft_head import phase_adaptive_draft_head
+
+        torch.manual_seed(17)
+        dev = "xpu"
+        V, H = 4096, 512
+        full_bf16 = torch.randn(V, H, device=dev, dtype=torch.bfloat16) * 0.05
+        full_i8, full_s = int8_quant_w(full_bf16)
+        short_ids = torch.arange(0, 192, dtype=torch.long, device=dev)
+        reason_ids = torch.arange(0, 1024, dtype=torch.long, device=dev)
+        short_w, short_s = full_i8[short_ids].contiguous(), full_s[:, short_ids].contiguous()
+        reason_w, reason_s = full_i8[reason_ids].contiguous(), full_s[:, reason_ids].contiguous()
+
+        for M in (1, 4):
+            x = torch.randn(1, M, H, device=dev, dtype=torch.bfloat16) * 0.5
+            for phase_val, use_rids, rtemp, atemp in [
+                (False, True, 0.8, 1.0),
+                (True, True, 0.8, 1.0),
+                (True, False, 1.0, 0.5),
+            ]:
+                phase = torch.tensor(phase_val, dtype=torch.bool, device=dev)
+                out = phase_adaptive_draft_head(
+                    x, full_i8, full_s, short_w, short_s, short_ids, phase,
+                    reason_w=reason_w if use_rids else None,
+                    reason_scale=reason_s if use_rids else None,
+                    reason_ids=reason_ids if use_rids else None,
+                    reason_temp=rtemp, action_temp=atemp,
+                )
+                active_ids = (reason_ids if use_rids else torch.arange(V, device=dev)) if phase_val else short_ids
+                temp = rtemp if phase_val else atemp
+                ref = (x.reshape(M, H).float() @ full_bf16[active_ids].float().t()) / temp
+                got = out.reshape(M, V)[:, active_ids]
+                cos = torch.nn.functional.cosine_similarity(got.flatten(), ref.flatten(), dim=0).item()
+                self.assertGreater(cos, 0.998)
+                if active_ids.numel() < V:
+                    off_mask = torch.ones(V, dtype=torch.bool, device=dev)
+                    off_mask[active_ids] = False
+                    self.assertTrue((out.reshape(M, V)[:, off_mask] <= -1e29).all())
+
+        # XPUGraph dynamic phase flip without recapture
+        x4 = torch.randn(1, 4, H, device=dev, dtype=torch.bfloat16) * 0.5
+        phase = torch.tensor(False, dtype=torch.bool, device=dev)
+        s = db.Stream(dev)
+        with db.stream_ctx(s):
+            for _ in range(3):
+                _ = phase_adaptive_draft_head(x4, full_i8, full_s, short_w, short_s, short_ids, phase)
+        db.synchronize(dev)
+        g = db.Graph(dev)
+        with db.graph_ctx(g, stream=s):
+            out_g = phase_adaptive_draft_head(x4, full_i8, full_s, short_w, short_s, short_ids, phase)
+        phase.fill_(True)
+        g.replay()
+        db.synchronize(dev)
+        ref_full = phase_adaptive_draft_head(x4, full_i8, full_s, short_w, short_s, short_ids, phase)
+        torch.testing.assert_close(out_g, ref_full, atol=0.0, rtol=0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
