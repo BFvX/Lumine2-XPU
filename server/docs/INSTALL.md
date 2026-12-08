@@ -287,8 +287,8 @@ Lumine 2 Server supports Intel Arc / Battlemage GPUs on Linux `x86_64` (tested o
 Intel XPU support (`install_xpu.sh`, `int8_quarot`, split-KV prefill) lives on `feat/intel-xpu` until merged upstream:
 
 ```bash
-git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2.git
-cd Lumine2/server
+git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2-XPU.git
+cd Lumine2-XPU/server
 
 uv python install 3.13
 uv venv --python 3.13 .venv

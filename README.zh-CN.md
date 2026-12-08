@@ -220,8 +220,8 @@ $env:MODEL_API_URL="http://192.168.1.10:8000/v1/chat/completions"
 在配备 Intel Arc / Battlemage 显卡的 Linux `x86_64` 主机上（已安装 Level-Zero 运行时、PyTorch XPU 与 `triton-xpu`），先克隆包含 Intel XPU 支持的 `feat/intel-xpu` 分支（待合入上游后可直接用主仓库），再在 `Lumine2/server/` 目录完成配置并启动：
 
 ```bash
-git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2.git
-cd Lumine2/server
+git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2-XPU.git
+cd Lumine2-XPU/server
 bash install_xpu.sh --model-path /path/to/Lumine2
 STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```

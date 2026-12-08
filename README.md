@@ -220,8 +220,8 @@ Replace `192.168.1.10:8000` with your server’s reachable address and port. See
 On a Linux `x86_64` host with an Intel Arc / Battlemage GPU (Level-Zero runtime + PyTorch XPU + `triton-xpu`), clone the `feat/intel-xpu` branch (until Intel XPU support is merged upstream), then configure and start Server from `Lumine2/server/`:
 
 ```bash
-git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2.git
-cd Lumine2/server
+git clone --branch feat/intel-xpu https://github.com/BFvX/Lumine2-XPU.git
+cd Lumine2-XPU/server
 bash install_xpu.sh --model-path /path/to/Lumine2
 STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
