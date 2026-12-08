@@ -55,7 +55,7 @@
 | **Local 1× RTX 5090 D v2 (24 GB)** | 156 ms | 4.79× | 14.1 GB | Game and model on one GPU, playing while inferring: **136 ms** avg per step, **99.6%** of actions respond within 200 ms |
 | **Remote 1× H100 (TP=1)** | 100 ms | 5.55× | 14.2 GB | Game on PC, model deployed remotely: **77–100 ms** per step (+~7 ms network), smooth real-time play |
 | **Remote 2× H100 (TP=2)** | 73 ms | 7.59× | 9.0 GB / GPU | Game on PC, model across 2 remote GPUs: **69–73 ms** per step, **100%** of actions respond within 200 ms |
-| **Remote 1× Intel Arc Pro B70 (32 GB, XPU)** | 332 ms (720p) / 212 ms (480p) | — | 21.6 GiB | Native BF16 trunk/MTP/ViT + XMX FlashAttention + unified `XPUGraph` (0 post-warmup JIT): **3.01 Hz** @ 720p, **4.12 Hz** @ 540p, **4.72 Hz** @ 480p (`--frame-size`) |
+| **Remote 1× Intel Arc Pro B70 (32 GB, XPU)** | 293 ms (720p) / 181 ms (480p) | — | 16.6 GiB | Native Xe2 W8A8 INT8 hybrid (`torch._int_mm` + BF16 `down_proj`/ViT) + XMX FlashAttention + unified `XPUGraph` (0 post-warmup JIT): **3.42 Hz** @ 720p, **4.64 Hz** @ 540p, **5.52 Hz** @ 480p (`--frame-size`, 100% <200 ms) |
 
 <a id="quick-start"></a>
 
@@ -225,7 +225,7 @@ STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
 - Automatically selects `ATTENTION_BACKEND=portable` with PyTorch native XPU XMX FlashAttention prefill, 128K paged FP8 KV storage, `decode_nsplit=64`, and unified `XPUGraph` decode.
-- On ≥26 GiB Intel XPUs (such as **Arc Pro B70 32 GB**), trunk/MTP/ViT weights automatically stay in native BF16 (`21.6 GiB` peak VRAM) for **332 ms** steady-state latency at 720p (**3.01 Hz**); pass `--frame-size 960x540` (**4.12 Hz**) or `--frame-size 854x480` (**4.72 Hz**) on the client for higher action cadence.
+- Automatically enables **W8A8 INT8 hybrid** (`XPU_WEIGHT_DTYPE=int8_hybrid` on ≥20 GiB XPUs, full `int8` on <20 GiB; overridable to `bf16` / `int8` / `fp8`): trunk attention/GDN/gateup & MTP run on native Xe2 INT8 XMX (`torch._int_mm`) while `down_proj` and ViT stay in BF16 for lossless visual precision and lower KL divergence than FP8 (`16.6 GiB` peak VRAM on Arc Pro B70). Achieves **293 ms** steady-state latency at 720p (**3.42 Hz**); pass `--frame-size 960x540` (**216 ms / 4.64 Hz**) or `--frame-size 854x480` (**181 ms / 5.52 Hz**, 100% <200 ms) on the client for full 5 Hz cadence.
 - See the [Intel XPU installation guide](server/docs/INSTALL.md#intel-xpu) for full Python 3.13 / PyTorch XPU dependency setup and verification commands.
 
 </details>

@@ -55,7 +55,7 @@
 | **本地单卡 RTX 5090 D v2 (24 GB)** | 156 ms | 4.79× | 14.1 GB | 单卡同时部署游戏和模型，一边玩一边推理：平均 **136 ms**/步，**99.6%** 的操作在 200 ms 内响应 |
 | **远端单卡 H100 (TP=1)** | 100 ms | 5.55× | 14.2 GB | 本地玩游戏、远端部署模型推理：单步 **77–100 ms**（另加约 7 ms 网络延迟），全程流畅实时 |
 | **远端双卡 H100 (TP=2)** | 73 ms | 7.59× | 9.0 GB / 卡 | 本地玩游戏、远端双卡并行推理：单步 **69–73 ms**，**100%** 的操作在 200 ms 内响应 |
-| **远端单卡 Intel Arc Pro B70 (32 GB, XPU)** | 332 ms（720p）/ 212 ms（480p） | — | 21.6 GiB | 原生 BF16 权重 + XMX FlashAttention + 统一 `XPUGraph`（0 热身后 JIT）：720p **3.01 Hz**，客户端 `--frame-size` 降到 540p **4.12 Hz** / 480p **4.72 Hz** |
+| **远端单卡 Intel Arc Pro B70 (32 GB, XPU)** | 293 ms（720p）/ 181 ms（480p） | — | 16.6 GiB | 原生 Xe2 W8A8 INT8 混合精度（`torch._int_mm` + BF16 `down_proj`/ViT）+ XMX FlashAttention + 统一 `XPUGraph`（0 热身后 JIT）：720p **3.42 Hz**，540p **4.64 Hz**，480p **5.52 Hz**（100% <200 ms） |
 
 <a id="quick-start"></a>
 
@@ -225,7 +225,7 @@ STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
 - 自动路由到 `ATTENTION_BACKEND=portable`：预填充走 PyTorch 原生 XPU XMX FlashAttention，解码保持 128K 分页 FP8 KV Cache、Xe2 满占用 `decode_nsplit=64` 与统一 `XPUGraph` 捕获。
-- 在 ≥26 GiB 显存的 Intel XPU（如 **Arc Pro B70 32 GB**）上自动启用原生 BF16 主干/MTP/ViT 权重快路径（峰值显存 **21.6 GiB**），原生 720p 稳态延迟 **332 ms（3.01 Hz）**；客户端可按需传入 `--frame-size 960x540`（**4.12 Hz**）或 `--frame-size 854x480`（**4.72 Hz**）获得更高操控帧率。
+- 自动启用 **原生 Xe2 W8A8 INT8 混合精度**（≥20 GiB 显存默认 `XPU_WEIGHT_DTYPE=int8_hybrid`，<20 GiB 默认全量 `int8`，也支持手动指定 `bf16` / `int8` / `fp8`）：主干注意力/GDN/gateup 与 MTP 走 Xe2 原生 INT8 XMX（`torch._int_mm`），同时将对异常值最敏感的 `down_proj` 与 ViT 保持 BF16（无损视觉特征，Action/Thought KL 散度均低于 FP8，Arc Pro B70 峰值显存仅 **16.6 GiB**）。原生 720p 稳态延迟 **293 ms（3.42 Hz）**；客户端可传入 `--frame-size 960x540`（**216 ms / 4.64 Hz**）或 `--frame-size 854x480`（**181 ms / 5.52 Hz**，100% <200 ms）跑满 5 Hz 节奏。
 - 完整的 Python 3.13 / PyTorch XPU 依赖安装与验收命令见 [Intel XPU 安装指南](server/docs/INSTALL.zh-CN.md#intel-xpu)。
 
 </details>

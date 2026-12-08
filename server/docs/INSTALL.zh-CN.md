@@ -322,8 +322,8 @@ STRICT_NO_POST_WARMUP_JIT=1 bash start.sh --idle-reset-secs 3600
 ```
 
 - **多卡选卡：** 在执行 `install_xpu.sh` 或 `start.sh` 时传入 `ONEAPI_DEVICE_SELECTOR=level_zero:0`（`install_xpu.sh` 会自动写入 `launch.env` 持久化）。
-- **自动 XPU 调优策略：** `sash/config.py` 与 `sash/kernels/arch_profile.py` 会自动选择 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充（同时保留 128K 分页 FP8 KV Cache 与 Triton 分页解码注意力）、`decode_nsplit=64`（可用 `FUSED_DECODE_NSPLIT` 覆盖）及 `unified_decode_graph=True`（可用 `UNIFIED_DECODE_GRAPH=0` 覆盖）。在 ≥26 GiB 显存的 Intel XPU（如 Arc Pro B70 32 GB）上自动启用主干/MTP/ViT 原生 BF16 权重（峰值显存 **21.6 GiB**）以跑满 Xe2 XMX 算力；12–24 GiB 显存 Intel 显卡保持 FP8 权重以控制显存占用。
-- **Arc Pro B70（32 GB）实测稳态延迟（12 轮，热身后 0 JIT）：** `1280×720` **332 ms（3.01 Hz）**、`960×540` **243 ms（4.12 Hz）**、`854×480` **212 ms（4.72 Hz，客户端通过 `--frame-size` 指定）**。
+- **自动 XPU 调优与权重精度（`XPU_WEIGHT_DTYPE`）：** `sash/config.py` 与 `sash/kernels/arch_profile.py` 会自动选择 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充（同时保留 128K 分页 FP8 KV Cache 与 Triton 分页解码注意力）、`decode_nsplit=64`（可用 `FUSED_DECODE_NSPLIT` 覆盖）及 `unified_decode_graph=True`（可用 `UNIFIED_DECODE_GRAPH=0` 覆盖）。权重格式方面，`XPU_WEIGHT_DTYPE=auto` 在 ≥20 GiB 显存 Intel XPU 上默认选择 **`int8_hybrid`**（主干注意力/GDN/gateup 与 MTP 走 Xe2 原生 INT8 XMX `torch._int_mm` 与融合 Triton epilogue，仅将激活异常值最高的 `down_proj` 与 ViT 保持原生 BF16——Arc Pro B70 峰值显存仅 **16.6 GiB**，且 KL 散度优于 FP8），在 16 GB 显卡上默认选择全量 **`int8`**（约 **13 GiB** 显存）；亦可手动指定 `XPU_WEIGHT_DTYPE=bf16`（纯 BF16，21.6 GiB）、`int8`、`int8_hybrid` 或 `fp8`。
+- **Arc Pro B70（32 GB）实测稳态延迟（12 轮，默认 `int8_hybrid`，显存 16.6 GiB，热身后 0 JIT）：** `1280×720` **293 ms（3.42 Hz）**、`960×540` **216 ms（4.64 Hz）**、`854×480` **181 ms（5.52 Hz，100% <200 ms，客户端通过 `--frame-size` 指定）**。
 
 <a id="installer-notes"></a>
 

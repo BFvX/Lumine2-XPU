@@ -22,7 +22,7 @@ PowerShell 一键安装与测试命令见[原生 Windows 安装与测试](docs/I
 
 ### Intel XPU（Linux `x86_64`，Arc / Battlemage）
 
-Server 同时支持 Linux `x86_64` 下的 **Intel XPU** 显卡：通过 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充、128K 分页 FP8 KV Cache、Xe2 优化 Triton 解码内核（`decode_nsplit=64`）以及统一 `XPUGraph` 捕获运行（配套 `server/install_xpu.sh`）。在 ≥26 GiB 显存的显卡（如 **Arc Pro B70 32 GB**）上自动启用原生 BF16 主干/MTP/ViT 权重（峰值显存 **21.6 GiB**、720p 稳态 **332 ms**、热身后 **0** 次 JIT 编译）。详见 [Intel XPU 安装指南](docs/INSTALL.zh-CN.md#intel-xpu)。
+Server 同时支持 Linux `x86_64` 下的 **Intel XPU** 显卡：通过 `ATTENTION_BACKEND=portable`、PyTorch 原生 XPU XMX FlashAttention 预填充、128K 分页 FP8 KV Cache、Xe2 优化 Triton 解码内核（`decode_nsplit=64`）、原生 Xe2 W8A8 INT8（`torch._int_mm`）融合内核（≥20 GiB 显存默认 `XPU_WEIGHT_DTYPE=int8_hybrid`，`down_proj` 与 ViT 保留 BF16）以及统一 `XPUGraph` 捕获运行（配套 `server/install_xpu.sh`）。在 **Arc Pro B70（32 GB）** 上实测 720p 稳态 **293 ms（3.42 Hz）**、540p **216 ms（4.64 Hz）**、480p **181 ms（5.52 Hz）**，峰值显存仅 **16.6 GiB**、热身后 **0** 次 JIT 编译。详见 [Intel XPU 安装指南](docs/INSTALL.zh-CN.md#intel-xpu)。
 
 ### 同一台 Windows 电脑：原生 Windows 或 WSL2
 

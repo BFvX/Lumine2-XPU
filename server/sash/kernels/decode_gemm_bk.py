@@ -496,6 +496,9 @@ def fp8a_decode_gemm_part(x_fp8: torch.Tensor, x_scale: torch.Tensor, w_fp8: tor
 def fp8w_bf16a_gemm(x, w_fp8, w_scale):
     if w_fp8.dtype == torch.bfloat16:
         return torch.nn.functional.linear(x, w_fp8)
+    if w_fp8.dtype == torch.int8:
+        from sash.kernels.int8_xpu import int8_linear_bf16
+        return int8_linear_bf16(x, w_fp8, w_scale)
     orig = x.shape
     k = orig[-1]
     m = x.numel() // k

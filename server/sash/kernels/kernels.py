@@ -1378,6 +1378,9 @@ def fp8w_bf16a_gemm(x: torch.Tensor,
     """
     if w_fp8.dtype == torch.bfloat16:
         return torch.nn.functional.linear(x, w_fp8)
+    if w_fp8.dtype == torch.int8:
+        from sash.kernels.int8_xpu import int8_linear_bf16
+        return int8_linear_bf16(x, w_fp8, w_scale)
     orig = x.shape
     x2d  = x.reshape(-1, x.shape[-1]).contiguous()
     M, K = x2d.shape

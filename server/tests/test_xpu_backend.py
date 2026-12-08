@@ -220,6 +220,58 @@ class XPUConfigAndDispatchTests(unittest.TestCase):
         ref = (((of * rms_inv).to(torch.bfloat16) * nw) * torch.nn.functional.silu(z.float()).to(torch.bfloat16)).reshape(17, -1)
         torch.testing.assert_close(actual.float(), ref.float(), atol=2e-2, rtol=2e-2)
 
+    @unittest.skipUnless(_has_xpu(), "requires Intel XPU")
+    @torch.inference_mode()
+    def test_xpu_w8a8_int8_kernels_and_graph_parity(self):
+        from sash.kernels import int8_xpu as i8
+        from sash.kernels.decode_gemm_bk import fp8w_bf16a_gemm
+
+        torch.manual_seed(3)
+        dev = "xpu"
+        x = torch.randn(1, 17, 512, device=dev, dtype=torch.bfloat16) * 0.5
+        nw = torch.randn(512, device=dev, dtype=torch.bfloat16) * 0.1
+        W = torch.randn(512, 512, device=dev, dtype=torch.bfloat16) * 0.05
+        w_i8, w_s = i8.int8_quant_w(W)
+
+        y_ref = torch.nn.functional.linear(x, W)
+        y_i8 = fp8w_bf16a_gemm(x, w_i8, w_s)
+        cos = torch.nn.functional.cosine_similarity(y_i8.float().flatten(), y_ref.float().flatten(), dim=0).item()
+        self.assertGreater(cos, 0.999)
+
+        # Fused norm + _int_mm + fused residual add + norm
+        q0, s0 = i8.fused_rms_norm_int8(x, nw)
+        raw0 = i8.int8_mm_raw(q0, w_i8)
+        xc = x.clone()
+        q1, s1 = i8.fused_add_rms_norm_int8_scaled(xc, raw0, s0, w_s, nw)
+        exact_nx = (x + (raw0.float() * s0 * w_s).to(torch.bfloat16).view_as(x)).to(torch.bfloat16)
+        torch.testing.assert_close(xc.float(), exact_nx.float(), atol=1e-2, rtol=1e-2)
+
+        # Single-pass fused_silu_mul_bf16_scaled (used by int8_hybrid)
+        Wgu = torch.randn(2048, 512, device=dev, dtype=torch.bfloat16) * 0.05
+        wgu_i8, wgu_s = i8.int8_quant_w(Wgu)
+        gu_raw = i8.int8_mm_raw(q1, wgu_i8)
+        act_bf = i8.fused_silu_mul_bf16_scaled(gu_raw, s1, wgu_s)
+        gu_bf = i8.int8_epilogue_scale(gu_raw, s1, wgu_s)
+        g_ref, u_ref = gu_bf.chunk(2, dim=-1)
+        act_ref = (torch.nn.functional.silu(g_ref.float()) * u_ref.float()).to(torch.bfloat16)
+        cos_act = torch.nn.functional.cosine_similarity(act_bf.float().flatten(), act_ref.float().flatten(), dim=0).item()
+        self.assertGreater(cos_act, 0.9995)
+
+        # XPUGraph capture & replay of _int_mm + fused epilogue at T=4
+        x4 = torch.randn(1, 4, 512, device=dev, dtype=torch.bfloat16) * 0.5
+        s = db.Stream(dev)
+        with db.stream_ctx(s):
+            for _ in range(3):
+                _ = fp8w_bf16a_gemm(x4, w_i8, w_s)
+        db.synchronize(dev)
+        g = db.Graph(dev)
+        with db.graph_ctx(g, stream=s):
+            out_g = fp8w_bf16a_gemm(x4, w_i8, w_s)
+        x4.mul_(0.5)
+        g.replay()
+        db.synchronize(dev)
+        torch.testing.assert_close(out_g.float(), fp8w_bf16a_gemm(x4, w_i8, w_s).float(), atol=1e-2, rtol=1e-2)
+
 
 if __name__ == "__main__":
     unittest.main()
